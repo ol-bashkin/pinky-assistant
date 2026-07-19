@@ -53,7 +53,7 @@ RUN npm run build && npm prune --omit=dev
 3. **Graceful shutdown.** `docker stop` шлёт SIGTERM, через 10 с — SIGKILL.
    Обработчик: остановить webhook-сервер, дописать буфер беседы в SQLite,
    `db.close()`. Незакрытая беседа переживает рестарт, только если shutdown
-   честно её сбрасывает (персист буфера — аддендум, §4).
+   честно её сбрасывает (персист буфера — docs/spec.md, механика слоя 2).
 4. **Crash-only.** `unhandledRejection` / `uncaughtException` → лог +
    `process.exit(1)`; `restart: unless-stopped` поднимет. Не глотать, не
    продолжать в неопределённом состоянии.

@@ -209,5 +209,4 @@ Vault уже в git — откат через `git revert`. `memory.db` бэка
 ## Ссылки
 
 - Полная спецификация: `docs/spec.md`
-- Дополнения к архитектуре памяти: `docs/yukki-memory-additions.md`
 - Гигиена разработки: `docs/dev.md`
