@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(../pinky_py/**)",
+      "Grep(../pinky_py/**)",
+      "Glob(../pinky_py/**)"
+    ]
+  }
+}
