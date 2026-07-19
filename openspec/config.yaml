@@ -5,8 +5,10 @@ context: |
   память, Obsidian-vault (markdown-в-git — источник правды).
   Это TypeScript-порт живой питон-версии: ../pinky_py — поведенческий референс,
   паритет с его фактическим поведением — милстоун деплоя (docs/migration.md).
-  Стек: Node 22+ (ESM), grammY, Anthropic TS SDK, better-sqlite3 + sqlite-vec,
+  Стек: Node 24 LTS (ESM), grammY, Anthropic TS SDK, better-sqlite3 + sqlite-vec,
   fastembed, croner, gray-matter, zod; тулинг: npm, biome, tsc strict, vitest.
+  Версии пакетов и синтаксис конфигов проверять в registry/доках (npm view,
+  Context7), не полагаться на память модели.
   Архитектура: модульный монолит, импорты от краёв к центру, composition root
   в main.ts — см. docs/architecture.md (раздел «Правила зависимостей»).
   Конвенции: conventional commits, ветки feat/stage-N-*, squash-мерж в main.
