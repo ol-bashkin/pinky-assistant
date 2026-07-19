@@ -1,0 +1,29 @@
+# Instances (contain tokens and personal data)
+instances/*/
+!instances/template/
+
+# Node
+node_modules/
+dist/
+
+# Env files
+.env
+*.env
+
+# Database
+*.db
+*.db-shm
+*.db-wal
+backups/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# AI
+.claude/settings.local.json
