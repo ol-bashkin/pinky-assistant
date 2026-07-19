@@ -1,0 +1,129 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadSettings, resolvePaths } from "../../src/config.js";
+
+let dir: string;
+
+function writeConfig(content: string): string {
+	const path = join(dir, "config.yaml");
+	writeFileSync(path, content, "utf8");
+	return path;
+}
+
+const MISSING = join("nonexistent", "personality.md");
+
+beforeEach(() => {
+	dir = mkdtempSync(join(tmpdir(), "pinky-config-"));
+	vi.stubEnv("TELEGRAM_TOKEN", "tg-token");
+	vi.stubEnv("ANTHROPIC_API_KEY", "api-key");
+});
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+	rmSync(dir, { recursive: true, force: true });
+});
+
+describe("loadSettings", () => {
+	it("читает полный конфиг", () => {
+		const path = writeConfig(
+			[
+				"owner_id: 123456789",
+				'bot_name: "Юкки"',
+				'vault_path: "/custom-vault"',
+				"llm:",
+				"  model: claude-opus-4-8",
+				"  max_context_messages: 30",
+				"  max_tokens: 2048",
+			].join("\n"),
+		);
+		const personalityPath = join(dir, "personality.md");
+		writeFileSync(personalityPath, "Ты — Юкки.", "utf8");
+
+		const s = loadSettings(path, personalityPath);
+		expect(s.ownerId).toBe(123456789);
+		expect(s.botName).toBe("Юкки");
+		expect(s.vaultPath).toBe("/custom-vault");
+		expect(s.llm).toEqual({
+			model: "claude-opus-4-8",
+			maxContextMessages: 30,
+			maxTokens: 2048,
+		});
+		expect(s.personality).toBe("Ты — Юкки.");
+		expect(s.telegramToken).toBe("tg-token");
+		expect(s.anthropicApiKey).toBe("api-key");
+	});
+
+	it("подставляет дефолты для необязательных полей", () => {
+		const s = loadSettings(writeConfig("owner_id: 1"), MISSING);
+		expect(s.botName).toBe("Pinky");
+		expect(s.vaultPath).toBe("/vault");
+		expect(s.llm).toEqual({
+			model: "claude-sonnet-4-6",
+			maxContextMessages: 15,
+			maxTokens: 4096,
+		});
+		expect(s.personality).toBe("");
+	});
+
+	it("пустая секция llm: даёт дефолты, а не падение", () => {
+		const s = loadSettings(writeConfig("owner_id: 1\nllm:"), MISSING);
+		expect(s.llm.model).toBe("claude-sonnet-4-6");
+	});
+
+	it("owner_id строкой приводится к числу", () => {
+		const s = loadSettings(writeConfig('owner_id: "42"'), MISSING);
+		expect(s.ownerId).toBe(42);
+	});
+
+	it("падает без owner_id с внятной ошибкой", () => {
+		expect(() => loadSettings(writeConfig("bot_name: X"), MISSING)).toThrow(
+			/нет owner_id.*@userinfobot/s,
+		);
+	});
+
+	it("падает на нечисловом owner_id", () => {
+		expect(() => loadSettings(writeConfig('owner_id: "abc"'), MISSING)).toThrow(
+			/owner_id .* должен быть числом.*"abc"/,
+		);
+	});
+
+	it("падает на пустом YAML", () => {
+		expect(() => loadSettings(writeConfig(""), MISSING)).toThrow(
+			/пуст или не является YAML-словарём/,
+		);
+	});
+
+	it("терпит BOM в конфиге и personality", () => {
+		const path = writeConfig("\uFEFFowner_id: 7");
+		const personalityPath = join(dir, "personality.md");
+		writeFileSync(personalityPath, "\uFEFFХарактер.", "utf8");
+		const s = loadSettings(path, personalityPath);
+		expect(s.ownerId).toBe(7);
+		expect(s.personality).toBe("Характер.");
+	});
+
+	it("падает без TELEGRAM_TOKEN", () => {
+		vi.stubEnv("TELEGRAM_TOKEN", "");
+		expect(() => loadSettings(writeConfig("owner_id: 1"), MISSING)).toThrow(/TELEGRAM_TOKEN/);
+	});
+});
+
+describe("resolvePaths", () => {
+	it("контейнерные дефолты без PINKY_*", () => {
+		vi.stubEnv("PINKY_DB_PATH", "");
+		expect(resolvePaths().configPath).toBe("/app/config.yaml");
+	});
+
+	it("PINKY_* переопределяют пути", () => {
+		vi.stubEnv("PINKY_DB_PATH", "./local/memory.db");
+		vi.stubEnv("PINKY_CONFIG_PATH", "./local/config.yaml");
+		vi.stubEnv("PINKY_PERSONALITY_PATH", "./local/personality.md");
+		expect(resolvePaths()).toEqual({
+			dbPath: "./local/memory.db",
+			configPath: "./local/config.yaml",
+			personalityPath: "./local/personality.md",
+		});
+	});
+});

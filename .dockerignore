@@ -1,0 +1,12 @@
+node_modules/
+dist/
+instances/
+backups/
+.git/
+.husky/
+.claude/
+docs/
+openspec/
+tests/
+*.db
+.env

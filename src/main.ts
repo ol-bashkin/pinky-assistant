@@ -1,0 +1,95 @@
+import "dotenv/config";
+import { fileURLToPath } from "node:url";
+import { Bot } from "grammy";
+import { loadSettings, resolvePaths, type Settings } from "./config.js";
+import { makeCommands } from "./handlers/commands.js";
+import { makeMessages } from "./handlers/messages.js";
+import { ClaudeAdapter } from "./llm/claude.js";
+import { logger } from "./logger.js";
+import { openDb, runMigrations } from "./memory/db.js";
+import { MemoryStore } from "./memory/store.js";
+import { ownerOnly } from "./middlewares.js";
+import { Orchestrator } from "./orchestrator.js";
+import { createBotServer } from "./server.js";
+import { resolveWebhookSecretAndPath } from "./webhook.js";
+
+const log = logger.child({ module: "main" });
+
+const MIGRATIONS_DIR = fileURLToPath(new URL("../migrations", import.meta.url));
+
+// crash-only (docs/dev.md): не продолжать в неопределённом состоянии,
+// restart: unless-stopped поднимет процесс заново
+process.on("unhandledRejection", (reason) => {
+	log.fatal({ err: reason }, "unhandledRejection");
+	process.exit(1);
+});
+process.on("uncaughtException", (err) => {
+	log.fatal({ err }, "uncaughtException");
+	process.exit(1);
+});
+
+async function main(): Promise<void> {
+	const paths = resolvePaths();
+	const settings = loadSettings(paths.configPath, paths.personalityPath);
+
+	const db = openDb(paths.dbPath);
+	runMigrations(db, MIGRATIONS_DIR);
+	log.info("Migrations applied");
+
+	const memory = new MemoryStore(db);
+	const llm = new ClaudeAdapter(
+		settings.anthropicApiKey,
+		settings.llm.model,
+		settings.llm.maxTokens,
+	);
+	const orchestrator = new Orchestrator(settings, memory, llm);
+
+	const bot = new Bot(settings.telegramToken);
+	bot.use(ownerOnly(settings.ownerId));
+	bot.use(makeCommands(settings, memory));
+	bot.use(makeMessages(orchestrator));
+
+	try {
+		if (settings.webhookHost) {
+			await serveWebhook(settings, bot);
+		} else {
+			await servePolling(bot);
+		}
+	} finally {
+		db.close();
+	}
+}
+
+async function serveWebhook(settings: Settings, bot: Bot): Promise<void> {
+	const { secret, path } = resolveWebhookSecretAndPath(settings.webhookSecret);
+	await bot.init(); // webhookCallback не делает init сам (в отличие от bot.start)
+	await bot.api.setWebhook(`${settings.webhookHost}${path}`, {
+		secret_token: secret,
+	});
+	log.info({ host: settings.webhookHost }, "Webhook set");
+
+	const server = createBotServer(bot, path, secret);
+	server.listen(8080, "0.0.0.0", () => log.info("Listening on :8080"));
+
+	// SIGTERM приходит от docker stop; сервер дожидается активных запросов
+	await new Promise<void>((resolve) => {
+		const stop = (): void => {
+			log.info("Shutdown signal received, cleaning up");
+			server.close(() => resolve());
+		};
+		process.once("SIGTERM", stop);
+		process.once("SIGINT", stop);
+	});
+}
+
+async function servePolling(bot: Bot): Promise<void> {
+	log.info("WEBHOOK_HOST not set — using polling (development mode)");
+	process.once("SIGTERM", () => void bot.stop());
+	process.once("SIGINT", () => void bot.stop());
+	await bot.start();
+}
+
+main().catch((err) => {
+	log.fatal({ err }, "startup failed");
+	process.exit(1);
+});

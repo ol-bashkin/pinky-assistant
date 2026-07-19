@@ -1,0 +1,107 @@
+import { existsSync, readFileSync } from "node:fs";
+import { parse as parseYaml } from "yaml";
+import { z } from "zod";
+
+export interface ResolvedPaths {
+	dbPath: string;
+	configPath: string;
+	personalityPath: string;
+}
+
+/** Пути с контейнерными дефолтами; PINKY_* позволяют запуск без Docker. */
+export function resolvePaths(): ResolvedPaths {
+	return {
+		dbPath: process.env.PINKY_DB_PATH ?? "/data/memory.db",
+		configPath: process.env.PINKY_CONFIG_PATH ?? "/app/config.yaml",
+		personalityPath: process.env.PINKY_PERSONALITY_PATH ?? "/app/personality.md",
+	};
+}
+
+export interface LLMConfig {
+	model: string;
+	maxContextMessages: number;
+	maxTokens: number;
+}
+
+export interface Settings {
+	telegramToken: string;
+	anthropicApiKey: string;
+	webhookHost: string;
+	webhookSecret: string;
+	ownerId: number;
+	botName: string;
+	vaultPath: string;
+	llm: LLMConfig;
+	personality: string;
+}
+
+const llmSchema = z.object({
+	model: z.string().default("claude-sonnet-4-6"),
+	max_context_messages: z.number().int().positive().default(15),
+	max_tokens: z.number().int().positive().default(4096),
+});
+
+const configSchema = z.object({
+	owner_id: z.coerce.number().int(),
+	bot_name: z.string().default("Pinky"),
+	vault_path: z.string().default("/vault"),
+	// пустой ключ `llm:` в YAML даёт null — считаем его отсутствием секции
+	llm: z.preprocess((v) => v ?? {}, llmSchema).prefault({}),
+});
+
+/** Конфиги, отредактированные на Windows, могут содержать BOM (utf-8-sig). */
+function readTextTolerant(path: string): string {
+	return readFileSync(path, "utf8").replace(/^\uFEFF/, "");
+}
+
+function requireEnv(name: string): string {
+	const value = process.env[name];
+	if (!value) {
+		throw new Error(`Переменная окружения ${name} не задана (см. instances/template/.env.example)`);
+	}
+	return value;
+}
+
+export function loadSettings(configPath: string, personalityPath: string): Settings {
+	const raw: unknown = parseYaml(readTextTolerant(configPath));
+	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+		throw new Error(
+			`Конфиг ${configPath} пуст или не является YAML-словарём; ` +
+				`минимум нужен owner_id (см. instances/template/config.yaml.example)`,
+		);
+	}
+
+	// owner_id проверяется до zod — ради внятных ошибок с путём файла
+	const ownerIdRaw = (raw as Record<string, unknown>).owner_id;
+	if (ownerIdRaw === undefined || ownerIdRaw === null) {
+		throw new Error(
+			`В ${configPath} нет owner_id — Telegram user ID владельца ` +
+				`(узнать можно у @userinfobot)`,
+		);
+	}
+	if (!Number.isInteger(Number(ownerIdRaw))) {
+		throw new Error(
+			`owner_id в ${configPath} должен быть числом, получено: ${JSON.stringify(ownerIdRaw)}`,
+		);
+	}
+
+	const cfg = configSchema.parse(raw);
+
+	const personality = existsSync(personalityPath) ? readTextTolerant(personalityPath) : "";
+
+	return {
+		telegramToken: requireEnv("TELEGRAM_TOKEN"),
+		anthropicApiKey: requireEnv("ANTHROPIC_API_KEY"),
+		webhookHost: process.env.WEBHOOK_HOST ?? "",
+		webhookSecret: process.env.WEBHOOK_SECRET ?? "",
+		ownerId: cfg.owner_id,
+		botName: cfg.bot_name,
+		vaultPath: cfg.vault_path,
+		llm: {
+			model: cfg.llm.model,
+			maxContextMessages: cfg.llm.max_context_messages,
+			maxTokens: cfg.llm.max_tokens,
+		},
+		personality,
+	};
+}

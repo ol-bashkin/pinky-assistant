@@ -1,0 +1,15 @@
+services:
+  bot:
+    build: .
+    container_name: pinky-${INSTANCE}
+    env_file: ./instances/${INSTANCE}/.env
+    volumes:
+      - ./instances/${INSTANCE}/vault:/vault
+      # каталог, не файл: SQLite кладёт -wal/-journal рядом с базой,
+      # и они должны переживать пересоздание контейнера
+      - ./instances/${INSTANCE}/data:/data
+      - ./instances/${INSTANCE}/config.yaml:/app/config.yaml
+      - ./instances/${INSTANCE}/personality.md:/app/personality.md
+    ports:
+      - "127.0.0.1:${WEBHOOK_PORT}:8080"
+    restart: unless-stopped
