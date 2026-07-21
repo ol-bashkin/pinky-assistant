@@ -23,6 +23,10 @@ export interface LLMConfig {
 	maxTokens: number;
 }
 
+export interface VaultConfig {
+	pullIntervalSeconds: number;
+}
+
 export interface Settings {
 	telegramToken: string;
 	anthropicApiKey: string;
@@ -31,7 +35,9 @@ export interface Settings {
 	ownerId: number;
 	botName: string;
 	vaultPath: string;
+	timezone: string;
 	llm: LLMConfig;
+	vault: VaultConfig;
 	personality: string;
 }
 
@@ -41,12 +47,30 @@ const llmSchema = z.object({
 	max_tokens: z.number().int().positive().default(4096),
 });
 
+const vaultSchema = z.object({
+	pull_interval_seconds: z.number().int().positive().default(300),
+});
+
+function isValidTimezone(timeZone: string): boolean {
+	try {
+		new Intl.DateTimeFormat("en", { timeZone });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 const configSchema = z.object({
 	owner_id: z.coerce.number().int(),
 	bot_name: z.string().default("Pinky"),
 	vault_path: z.string().default("/vault"),
-	// пустой ключ `llm:` в YAML даёт null — считаем его отсутствием секции
+	timezone: z
+		.string()
+		.refine(isValidTimezone, "не является валидной IANA-таймзоной (пример: Europe/Moscow)")
+		.default("UTC"),
+	// пустой ключ секции (`llm:`/`vault:`) в YAML даёт null — считаем его отсутствием
 	llm: z.preprocess((v) => v ?? {}, llmSchema).prefault({}),
+	vault: z.preprocess((v) => v ?? {}, vaultSchema).prefault({}),
 });
 
 /** Конфиги, отредактированные на Windows, могут содержать BOM (utf-8-sig). */
@@ -85,7 +109,18 @@ export function loadSettings(configPath: string, personalityPath: string): Setti
 		);
 	}
 
-	const cfg = configSchema.parse(raw);
+	let cfg: z.infer<typeof configSchema>;
+	try {
+		cfg = configSchema.parse(raw);
+	} catch (err) {
+		if (err instanceof z.ZodError) {
+			const details = err.issues
+				.map((issue) => `${issue.path.join(".") || "(корень)"}: ${issue.message}`)
+				.join("; ");
+			throw new Error(`Невалидный конфиг ${configPath}: ${details}`);
+		}
+		throw err;
+	}
 
 	const personality = existsSync(personalityPath) ? readTextTolerant(personalityPath) : "";
 
@@ -97,10 +132,14 @@ export function loadSettings(configPath: string, personalityPath: string): Setti
 		ownerId: cfg.owner_id,
 		botName: cfg.bot_name,
 		vaultPath: cfg.vault_path,
+		timezone: cfg.timezone,
 		llm: {
 			model: cfg.llm.model,
 			maxContextMessages: cfg.llm.max_context_messages,
 			maxTokens: cfg.llm.max_tokens,
+		},
+		vault: {
+			pullIntervalSeconds: cfg.vault.pull_interval_seconds,
 		},
 		personality,
 	};

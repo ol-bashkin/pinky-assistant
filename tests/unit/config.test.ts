@@ -59,17 +59,43 @@ describe("loadSettings", () => {
 		const s = loadSettings(writeConfig("owner_id: 1"), MISSING);
 		expect(s.botName).toBe("Pinky");
 		expect(s.vaultPath).toBe("/vault");
+		expect(s.timezone).toBe("UTC");
 		expect(s.llm).toEqual({
 			model: "claude-sonnet-4-6",
 			maxContextMessages: 15,
 			maxTokens: 4096,
 		});
+		expect(s.vault).toEqual({ pullIntervalSeconds: 300 });
 		expect(s.personality).toBe("");
 	});
 
 	it("пустая секция llm: даёт дефолты, а не падение", () => {
 		const s = loadSettings(writeConfig("owner_id: 1\nllm:"), MISSING);
 		expect(s.llm.model).toBe("claude-sonnet-4-6");
+	});
+
+	it("читает timezone и vault.pull_interval_seconds", () => {
+		const s = loadSettings(
+			writeConfig(
+				["owner_id: 1", "timezone: Europe/Moscow", "vault:", "  pull_interval_seconds: 60"].join(
+					"\n",
+				),
+			),
+			MISSING,
+		);
+		expect(s.timezone).toBe("Europe/Moscow");
+		expect(s.vault).toEqual({ pullIntervalSeconds: 60 });
+	});
+
+	it("пустая секция vault: даёт дефолты, а не падение", () => {
+		const s = loadSettings(writeConfig("owner_id: 1\nvault:"), MISSING);
+		expect(s.vault.pullIntervalSeconds).toBe(300);
+	});
+
+	it("падает на невалидной timezone с полем и файлом в ошибке", () => {
+		const path = writeConfig("owner_id: 1\ntimezone: Mars/Olympus");
+		expect(() => loadSettings(path, MISSING)).toThrow(/timezone: .*IANA/);
+		expect(() => loadSettings(path, MISSING)).toThrow(path);
 	});
 
 	it("owner_id строкой приводится к числу", () => {

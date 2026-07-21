@@ -1,7 +1,10 @@
 owner_id: 123456789        # your Telegram user ID
 bot_name: "Pinky"
 vault_path: "/vault"
+timezone: "UTC"            # IANA-таймзона для дат/времени (пример: Europe/Moscow)
 llm:
   model: claude-sonnet-4-6
   max_context_messages: 15
   max_tokens: 4096    # потолок длины ответа; при обрезке бот пометит ответ
+vault:
+  pull_interval_seconds: 300   # период фонового git pull vault'а, секунды

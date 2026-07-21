@@ -11,6 +11,8 @@ import { MemoryStore } from "./memory/store.js";
 import { ownerOnly } from "./middlewares.js";
 import { Orchestrator } from "./orchestrator.js";
 import { createBotServer } from "./server.js";
+import { periodicPull, VaultGit } from "./vault/git.js";
+import { initVault } from "./vault/init.js";
 import { resolveWebhookSecretAndPath } from "./webhook.js";
 
 const log = logger.child({ module: "main" });
@@ -32,6 +34,12 @@ async function main(): Promise<void> {
 	const paths = resolvePaths();
 	const settings = loadSettings(paths.configPath, paths.personalityPath);
 
+	// скелет vault и git-репо — строго до приёма сообщений
+	initVault(settings.vaultPath, settings.timezone);
+	const vaultGit = new VaultGit(settings.vaultPath, settings.botName);
+	await vaultGit.ensureRepo();
+	log.info("Vault ready");
+
 	const db = openDb(paths.dbPath);
 	runMigrations(db, MIGRATIONS_DIR);
 	log.info("Migrations applied");
@@ -42,12 +50,15 @@ async function main(): Promise<void> {
 		settings.llm.model,
 		settings.llm.maxTokens,
 	);
-	const orchestrator = new Orchestrator(settings, memory, llm);
+	const orchestrator = new Orchestrator(settings, memory, llm, vaultGit);
 
 	const bot = new Bot(settings.telegramToken);
 	bot.use(ownerOnly(settings.ownerId));
 	bot.use(makeCommands(settings, memory));
 	bot.use(makeMessages(orchestrator));
+
+	// фоновый pull правок из Obsidian; ошибки итерации в лог, цикл живёт
+	periodicPull(vaultGit, settings.vault.pullIntervalSeconds);
 
 	try {
 		if (settings.webhookHost) {

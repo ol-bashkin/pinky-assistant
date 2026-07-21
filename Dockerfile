@@ -1,5 +1,11 @@
 FROM node:24-slim
 
+# системный git нужен рантайму: vault-синк спавнит его через execFile;
+# ставится root'ом в /usr — доступен и под uid 1000 (USER node ниже)
+RUN apt-get update \
+    && apt-get install -y git \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 # в образе нет git-репозитория — husky из prepare-скрипта не нужен

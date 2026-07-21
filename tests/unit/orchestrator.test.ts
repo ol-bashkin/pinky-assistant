@@ -1,13 +1,36 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Database } from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { Settings } from "../../src/config.js";
-import type { ChatMessage } from "../../src/llm/types.js";
+import type { ChatMessage, LLMProvider, Tool } from "../../src/llm/types.js";
 import { openDb, runMigrations } from "../../src/memory/db.js";
 import { MemoryStore } from "../../src/memory/store.js";
 import { Orchestrator } from "../../src/orchestrator.js";
+import { initVault } from "../../src/vault/init.js";
 
 const MIGRATIONS_DIR = fileURLToPath(new URL("../../migrations", import.meta.url));
+
+let db: Database;
+let memory: MemoryStore;
+let vault: string;
+let vaultGit: { commitTurn: Mock<(message: string) => Promise<boolean>> };
+
+beforeEach(() => {
+	db = openDb(":memory:");
+	runMigrations(db, MIGRATIONS_DIR);
+	memory = new MemoryStore(db);
+	vault = mkdtempSync(join(tmpdir(), "pinky-orch-"));
+	initVault(vault, "UTC");
+	vaultGit = { commitTurn: vi.fn<(message: string) => Promise<boolean>>().mockResolvedValue(true) };
+});
+
+afterEach(() => {
+	db.close();
+	rmSync(vault, { recursive: true, force: true });
+});
 
 function makeSettings(): Settings {
 	return {
@@ -17,40 +40,43 @@ function makeSettings(): Settings {
 		webhookSecret: "",
 		ownerId: 1,
 		botName: "Pinky",
-		vaultPath: "/vault",
+		vaultPath: vault,
+		timezone: "UTC",
 		llm: { model: "m", maxContextMessages: 15, maxTokens: 4096 },
+		vault: { pullIntervalSeconds: 300 },
 		personality: "Ты — Юкки.",
 	};
 }
 
-let db: Database;
-let memory: MemoryStore;
+function makeOrchestrator(chat: LLMProvider["chat"], settings = makeSettings()): Orchestrator {
+	return new Orchestrator(settings, memory, { chat }, vaultGit);
+}
 
-beforeEach(() => {
-	db = openDb(":memory:");
-	runMigrations(db, MIGRATIONS_DIR);
-	memory = new MemoryStore(db);
-});
-
-afterEach(() => {
-	db.close();
-});
+function lastStored(): string | undefined {
+	const conv = memory.getActiveConversationId() as number;
+	return memory.getContext(conv).at(-1)?.content;
+}
 
 describe("Orchestrator.handleTurn", () => {
-	it("сохраняет реплики и передаёт LLM контекст с system-промптом", async () => {
-		const chat = vi.fn().mockResolvedValue("ответ модели");
-		const orchestrator = new Orchestrator(makeSettings(), memory, { chat });
+	it("сохраняет реплики и передаёт LLM контекст, собранный prompt и инструменты", async () => {
+		const chat = vi.fn<LLMProvider["chat"]>().mockResolvedValue("ответ модели");
+		const orchestrator = makeOrchestrator(chat);
 
-		const chunks = await orchestrator.handleTurn("привет");
+		const turn = await orchestrator.handleTurn("привет");
 
-		expect(chunks).toEqual(["ответ модели"]);
-		expect(chat).toHaveBeenCalledWith("Ты — Юкки.", [{ role: "user", content: "привет" }]);
+		expect(turn.chunks).toEqual(["ответ модели"]);
+		expect(chat).toHaveBeenCalledTimes(1);
+		const call = chat.mock.calls[0];
+		expect(call?.[0]).toMatch(/^Ты — Юкки\./); // system prompt начинается с personality
+		expect(call?.[0]).toContain("Как работать с записью");
+		expect(call?.[1]).toEqual([{ role: "user", content: "привет" }]);
+		expect(call?.[2]?.map((t) => t.name)).toEqual(["create_note", "daily_append", "save_media"]);
 
 		const conv = memory.getActiveConversationId();
 		expect(conv).not.toBeNull();
 		expect(memory.getContext(conv as number).map((m) => m.content)).toEqual([
 			"привет",
-			"ответ модели",
+			"ответ модели", // без tools-вызовов — без маркера, как на этапе 1
 		]);
 	});
 
@@ -60,7 +86,7 @@ describe("Orchestrator.handleTurn", () => {
 			seen.push(messages);
 			return "ок";
 		});
-		const orchestrator = new Orchestrator(makeSettings(), memory, { chat });
+		const orchestrator = makeOrchestrator(chat);
 
 		await orchestrator.handleTurn("первое");
 		await orchestrator.handleTurn("второе");
@@ -76,7 +102,7 @@ describe("Orchestrator.handleTurn", () => {
 			lastSeen = messages;
 			return "ок";
 		});
-		const orchestrator = new Orchestrator(settings, memory, { chat });
+		const orchestrator = makeOrchestrator(chat, settings);
 
 		for (const text of ["один", "два", "три"]) {
 			await orchestrator.handleTurn(text);
@@ -84,23 +110,19 @@ describe("Orchestrator.handleTurn", () => {
 		expect(lastSeen.map((m) => m.content)).toEqual(["два", "ок", "три"]);
 	});
 
-	it("пустой ответ LLM не сохраняется и не отправляется", async () => {
-		const orchestrator = new Orchestrator(makeSettings(), memory, {
-			chat: async () => "",
-		});
+	it("пустой ответ LLM без записей не сохраняется и не отправляется", async () => {
+		const orchestrator = makeOrchestrator(async () => "");
 
-		const chunks = await orchestrator.handleTurn("привет");
+		const turn = await orchestrator.handleTurn("привет");
 
-		expect(chunks).toEqual([]);
+		expect(turn.chunks).toEqual([]);
 		const conv = memory.getActiveConversationId() as number;
 		expect(memory.getContext(conv).map((m) => m.role)).toEqual(["user"]);
 	});
 
 	it("ошибка LLM пробрасывается, но реплика владельца уже сохранена", async () => {
-		const orchestrator = new Orchestrator(makeSettings(), memory, {
-			chat: async () => {
-				throw new Error("api down");
-			},
+		const orchestrator = makeOrchestrator(async () => {
+			throw new Error("api down");
 		});
 
 		await expect(orchestrator.handleTurn("привет")).rejects.toThrow("api down");
@@ -110,12 +132,69 @@ describe("Orchestrator.handleTurn", () => {
 
 	it("длинный ответ нарезается на куски", async () => {
 		const long = "слово ".repeat(1500).trim();
-		const orchestrator = new Orchestrator(makeSettings(), memory, {
-			chat: async () => long,
-		});
+		const orchestrator = makeOrchestrator(async () => long);
 
-		const chunks = await orchestrator.handleTurn("расскажи длинно");
-		expect(chunks.length).toBeGreaterThan(1);
-		expect(chunks.join("")).toBe(long);
+		const turn = await orchestrator.handleTurn("расскажи длинно");
+		expect(turn.chunks.length).toBeGreaterThan(1);
+		expect(turn.chunks.join("")).toBe(long);
+	});
+
+	it("turn с записью: чистый текст в chunks, маркер в памяти, коммит с сообщением writer'а", async () => {
+		const chat = async (_system: string, _messages: ChatMessage[], tools?: Tool[]) => {
+			const createNote = tools?.find((t) => t.name === "create_note");
+			await createNote?.handler({ title: "Тест", content: "тело", type: "general" });
+			return "Записала.";
+		};
+		const orchestrator = makeOrchestrator(chat);
+
+		const turn = await orchestrator.handleTurn("запомни");
+
+		expect(turn.chunks).toEqual(["Записала."]); // владельцу — без маркера
+		expect(lastStored()).toBe("Записала.\n\n[записано: заметка «Тест»]");
+
+		await turn.flush();
+		expect(vaultGit.commitTurn).toHaveBeenCalledTimes(1);
+		expect(vaultGit.commitTurn).toHaveBeenCalledWith("add note: Тест");
+	});
+
+	it("записи есть, текста нет → «✓» владельцу и в память с маркером", async () => {
+		const chat = async (_system: string, _messages: ChatMessage[], tools?: Tool[]) => {
+			const daily = tools?.find((t) => t.name === "daily_append");
+			await daily?.handler({ content: "мысль дня" });
+			return "";
+		};
+		const orchestrator = makeOrchestrator(chat);
+
+		const turn = await orchestrator.handleTurn("запиши в дневник");
+
+		expect(turn.chunks).toEqual(["✓"]);
+		expect(lastStored()).toBe("✓\n\n[записано: запись в дневник]");
+	});
+
+	it("ошибка commitTurn не роняет flush и не трогает сохранённый ответ", async () => {
+		vaultGit.commitTurn.mockRejectedValue(new Error("git down"));
+		const chat = async (_system: string, _messages: ChatMessage[], tools?: Tool[]) => {
+			const daily = tools?.find((t) => t.name === "daily_append");
+			await daily?.handler({ content: "мысль" });
+			return "Готово";
+		};
+		const orchestrator = makeOrchestrator(chat);
+
+		const turn = await orchestrator.handleTurn("запиши");
+		expect(turn.chunks).toEqual(["Готово"]);
+		const storedBefore = lastStored();
+
+		await expect(turn.flush()).resolves.toBeUndefined();
+		expect(vaultGit.commitTurn).toHaveBeenCalledTimes(1);
+		expect(lastStored()).toBe(storedBefore);
+	});
+
+	it("turn без записей — flush без коммита", async () => {
+		const orchestrator = makeOrchestrator(async () => "просто ответ");
+
+		const turn = await orchestrator.handleTurn("привет");
+		await turn.flush();
+
+		expect(vaultGit.commitTurn).not.toHaveBeenCalled();
 	});
 });

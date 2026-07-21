@@ -10,6 +10,8 @@ services:
       - ./instances/${INSTANCE}/data:/data
       - ./instances/${INSTANCE}/config.yaml:/app/config.yaml
       - ./instances/${INSTANCE}/personality.md:/app/personality.md
+      # деплой-ключ для push vault в Gitea; пустой каталог — push пропускается
+      - ./instances/${INSTANCE}/ssh:/ssh:ro
     ports:
       - "127.0.0.1:${WEBHOOK_PORT}:8080"
     restart: unless-stopped

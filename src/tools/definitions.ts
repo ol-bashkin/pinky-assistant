@@ -1,0 +1,105 @@
+/**
+ * Схемы tools для Claude и привязка к VaultWriter — порт bot/tools/definitions.py
+ * (update_setting — этап 3, не переносится). Zod-схемы строят и input_schema
+ * для API (z.toJSONSchema), и типы входа хендлеров (design stage-2-vault, §7);
+ * enum'ы — из констант writer'а, чтобы схема и валидация записи не расходились.
+ * Описания — на русском: модель видит их в каждом запросе, язык совпадает
+ * с языком диалога.
+ */
+
+import { z } from "zod";
+import type { Tool } from "../llm/types.js";
+import { MEDIA_KINDS, MEDIA_STATUSES, NOTE_FOLDERS, type VaultWriter } from "../vault/writer.js";
+
+const createNoteInput = z.object({
+	title: z.string().describe("Заголовок заметки"),
+	content: z.string().describe("Markdown-содержимое; ссылки на связанные заметки — [[wikilinks]]"),
+	type: z
+		.enum(Object.keys(NOTE_FOLDERS) as [string, ...string[]])
+		.describe(
+			"general — мысль/идея, people — человек, project — проект, topic — тема для развития",
+		),
+	tags: z.array(z.string()).describe("Теги (опционально)").optional(),
+});
+
+const dailyAppendInput = z.object({
+	content: z.string().describe("Запись для дневника (markdown)"),
+});
+
+const saveMediaInput = z.object({
+	title: z.string().describe("Название тайтла (оригинальное или общепринятое)"),
+	kind: z.enum(MEDIA_KINDS),
+	status: z
+		.enum(MEDIA_STATUSES)
+		.describe("По умолчанию want («хочу посмотреть/прочитать»)")
+		.optional(),
+	source_url: z.string().describe("Откуда пришла рекомендация (ссылка)").optional(),
+	notes: z.string().describe("Заметки: почему заинтересовало, кто посоветовал").optional(),
+});
+
+/**
+ * parse с компактной ошибкой: ZodError.message — многострочный JSON issues,
+ * а текст исключения уходит модели в tool_result — сворачиваем в одну строку
+ * (тот же приём, что у ошибок конфига в src/config.ts).
+ */
+function parseInput<Schema extends z.ZodType>(schema: Schema, input: unknown): z.infer<Schema> {
+	const result = schema.safeParse(input);
+	if (!result.success) {
+		const details = result.error.issues
+			.map((issue) => `${issue.path.join(".") || "(корень)"}: ${issue.message}`)
+			.join("; ");
+		throw new Error(`Невалидный вход: ${details}`);
+	}
+	return result.data;
+}
+
+/**
+ * Инструменты записи, привязанные к VaultWriter текущего turn'а.
+ * Хендлеры валидируют вход parse'ом схемы; ошибка валидации и ошибка writer'а
+ * уходят наверх исключением — в is_error их превращает tool-цикл адаптера.
+ */
+export function buildTools(writer: VaultWriter): Tool[] {
+	return [
+		{
+			name: "create_note",
+			description:
+				"Создать заметку в vault владельца. Используй, когда просят запомнить " +
+				"мысль, человека, проект или тему, достойную отдельной заметки.",
+			inputSchema: z.toJSONSchema(createNoteInput),
+			handler(input) {
+				const args = parseInput(createNoteInput, input);
+				const path = writer.createNote(args.title, args.content, args.type, args.tags);
+				return `Заметка создана: ${path}`;
+			},
+		},
+		{
+			name: "daily_append",
+			description:
+				"Дописать запись в дневник за сегодня. Для мимолётных мыслей, событий " +
+				"дня и всего, что не тянет на отдельную заметку.",
+			inputSchema: z.toJSONSchema(dailyAppendInput),
+			handler(input) {
+				const args = parseInput(dailyAppendInput, input);
+				return `Записано в дневник: ${writer.dailyAppend(args.content)}`;
+			},
+		},
+		{
+			name: "save_media",
+			description:
+				"Сохранить тайтл в медиа-журнал (аниме, сериал, книга, манга, фильм). " +
+				"Используй, когда владелец упоминает, что хочет посмотреть/читает/посмотрел что-то.",
+			inputSchema: z.toJSONSchema(saveMediaInput),
+			handler(input) {
+				const args = parseInput(saveMediaInput, input);
+				const path = writer.saveMedia(
+					args.title,
+					args.kind,
+					args.status ?? "want",
+					args.source_url,
+					args.notes,
+				);
+				return `Тайтл сохранён: ${path}`;
+			},
+		},
+	];
+}
