@@ -13,11 +13,13 @@
 (`TELEGRAM_TOKEN` и `ANTHROPIC_API_KEY` — обязательные; `WEBHOOK_HOST`,
 `WEBHOOK_SECRET` — опциональные), `config.yaml` (обязательный числовой
 `owner_id`; дефолты: `bot_name` = "Pinky", `vault_path` = `/vault`,
-`llm.model` = `claude-sonnet-4-6`, `llm.max_context_messages` = 15,
-`llm.max_tokens` = 4096) и `personality.md` (отсутствует → пустая личность).
-Валидация SHALL выполняться до подключения к Telegram, с внятной ошибкой,
-называющей поле и файл. Чтение YAML и personality SHALL терпеть BOM
-(файлы, отредактированные на Windows).
+`timezone` = "UTC" (IANA-идентификатор), `llm.model` = `claude-sonnet-4-6`,
+`llm.max_context_messages` = 15, `llm.max_tokens` = 4096,
+`vault.pull_interval_seconds` = 300) и `personality.md` (отсутствует →
+пустая личность). Валидация SHALL выполняться до подключения к Telegram,
+с внятной ошибкой, называющей поле и файл; невалидный IANA-идентификатор
+`timezone` SHALL приводить к ошибке на старте. Чтение YAML и personality
+SHALL терпеть BOM (файлы, отредактированные на Windows).
 
 #### Scenario: Нет owner_id
 - **WHEN** в `config.yaml` отсутствует `owner_id`
@@ -33,6 +35,14 @@
 - **THEN** старт падает с ошибкой, указывающей на файл и минимально
   необходимое содержимое
 
+#### Scenario: Невалидная timezone
+- **WHEN** `timezone` — не IANA-идентификатор (например «Мск»)
+- **THEN** старт падает с ошибкой, называющей `timezone` и файл
+
+#### Scenario: Дефолты vault-секции
+- **WHEN** секция `vault` в config.yaml отсутствует
+- **THEN** `pull_interval_seconds` = 300, старт продолжается
+
 ### Requirement: Контейнерные пути с PINKY_*-оверрайдами
 Пути SHALL иметь контейнерные дефолты — `/data/memory.db`,
 `/app/config.yaml`, `/app/personality.md` — и SHALL переопределяться
@@ -46,14 +56,18 @@
 
 ### Requirement: Docker-образ
 Образ SHALL запускать процесс не от root (uid 1000), содержать каталоги
-`/data` и `/vault`, принадлежащие этому пользователю, и HEALTHCHECK,
-опрашивающий `GET /health` на 8080. Сборка SHALL ставить зависимости из
-lockfile (`npm ci`), собирать `tsc` и вычищать dev-зависимости из
-финального образа.
+`/data` и `/vault`, принадлежащие этому пользователю, бинарь `git`
+(vault-синк вызывает системный git), и HEALTHCHECK, опрашивающий
+`GET /health` на 8080. Сборка SHALL ставить зависимости из lockfile
+(`npm ci`), собирать `tsc` и вычищать dev-зависимости из финального образа.
 
 #### Scenario: Непривилегированный процесс
 - **WHEN** контейнер запущен
 - **THEN** процесс работает от uid 1000, `/data` и `/vault` доступны на запись
+
+#### Scenario: Git внутри контейнера
+- **WHEN** бот в контейнере выполняет commit vault
+- **THEN** системный `git` доступен и коммит проходит
 
 #### Scenario: Healthcheck в webhook-режиме
 - **WHEN** контейнер работает в webhook-режиме
@@ -64,13 +78,19 @@ lockfile (`npm ci`), собирать `tsc` и вычищать dev-зависи
 контейнер `pinky-${INSTANCE}`, `env_file` и volumes из
 `instances/${INSTANCE}/` (каталог `vault` → `/vault`, каталог `data` →
 `/data` — каталог, не файл: SQLite-журналы должны переживать пересоздание;
-`config.yaml`, `personality.md`), порт `127.0.0.1:${WEBHOOK_PORT}` → 8080,
-`restart: unless-stopped`. Каталоги реальных инстансов SHALL NOT попадать
-в git (`.gitignore`: `instances/*/` кроме `instances/template/`).
+`config.yaml`, `personality.md`; каталог `ssh` → `/ssh` read-only —
+деплой-ключ для push vault в Gitea, пустой каталог — push пропускается),
+порт `127.0.0.1:${WEBHOOK_PORT}` → 8080, `restart: unless-stopped`.
+Каталоги реальных инстансов SHALL NOT попадать в git
+(`.gitignore`: `instances/*/` кроме `instances/template/`).
 
 #### Scenario: Два инстанса на одном хосте
 - **WHEN** подняты `INSTANCE=oleg` (порт 8080) и `INSTANCE=lena` (порт 8081)
 - **THEN** каждый контейнер видит только свой vault, базу и конфиг
+
+#### Scenario: Инстанс без деплой-ключа
+- **WHEN** каталог `instances/<name>/ssh` пуст или отсутствует
+- **THEN** контейнер стартует, vault работает локально без push
 
 ### Requirement: Скрипт создания инстанса
 `scripts/new-instance.sh <name>` SHALL создавать `instances/<name>/` с
