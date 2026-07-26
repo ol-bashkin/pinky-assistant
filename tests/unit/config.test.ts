@@ -92,6 +92,60 @@ describe("loadSettings", () => {
 		expect(s.vault.pullIntervalSeconds).toBe(300);
 	});
 
+	it("дефолты session при отсутствующей секции", () => {
+		const s = loadSettings(writeConfig("owner_id: 1"), MISSING);
+		expect(s.session).toEqual({
+			idleSeconds: 14400,
+			checkIntervalMinutes: 15,
+			minMessagesForSummary: 4,
+			minWrapIntervalMinutes: 15,
+			summaryMaxAttempts: 5,
+		});
+	});
+
+	it("пустая секция session: даёт дефолты, а не падение", () => {
+		const s = loadSettings(writeConfig("owner_id: 1\nsession:"), MISSING);
+		expect(s.session).toEqual({
+			idleSeconds: 14400,
+			checkIntervalMinutes: 15,
+			minMessagesForSummary: 4,
+			minWrapIntervalMinutes: 15,
+			summaryMaxAttempts: 5,
+		});
+	});
+
+	it("читает session с некоторыми заданными ключами", () => {
+		const path = writeConfig(
+			["owner_id: 1", "session:", "  idle_seconds: 3600", "  min_messages_for_summary: 2"].join(
+				"\n",
+			),
+		);
+		const s = loadSettings(path, MISSING);
+		expect(s.session.idleSeconds).toBe(3600);
+		expect(s.session.checkIntervalMinutes).toBe(15); // дефолт
+		expect(s.session.minMessagesForSummary).toBe(2);
+		expect(s.session.minWrapIntervalMinutes).toBe(15); // дефолт
+		expect(s.session.summaryMaxAttempts).toBe(5); // дефолт
+	});
+
+	it("падает на нулевом значении session.idle_seconds", () => {
+		const path = writeConfig("owner_id: 1\nsession:\n  idle_seconds: 0");
+		expect(() => loadSettings(path, MISSING)).toThrow(/idle_seconds/);
+		expect(() => loadSettings(path, MISSING)).toThrow(path);
+	});
+
+	it("падает на отрицательном значении session.check_interval_minutes", () => {
+		const path = writeConfig("owner_id: 1\nsession:\n  check_interval_minutes: -1");
+		expect(() => loadSettings(path, MISSING)).toThrow(/check_interval_minutes/);
+		expect(() => loadSettings(path, MISSING)).toThrow(path);
+	});
+
+	it("падает на строке в session.min_messages_for_summary", () => {
+		const path = writeConfig('owner_id: 1\nsession:\n  min_messages_for_summary: "abc"');
+		expect(() => loadSettings(path, MISSING)).toThrow(/min_messages_for_summary/);
+		expect(() => loadSettings(path, MISSING)).toThrow(path);
+	});
+
 	it("падает на невалидной timezone с полем и файлом в ошибке", () => {
 		const path = writeConfig("owner_id: 1\ntimezone: Mars/Olympus");
 		expect(() => loadSettings(path, MISSING)).toThrow(/timezone: .*IANA/);

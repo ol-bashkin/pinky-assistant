@@ -8,6 +8,7 @@
  */
 
 import { z } from "zod";
+import { checkWrapDebounce, type WrapGuardDeps } from "../conversation/index.js";
 import type { Tool } from "../llm/types.js";
 import { MEDIA_KINDS, MEDIA_STATUSES, NOTE_FOLDERS, type VaultWriter } from "../vault/writer.js";
 
@@ -37,6 +38,10 @@ const saveMediaInput = z.object({
 	notes: z.string().describe("Заметки: почему заинтересовало, кто посоветовал").optional(),
 });
 
+const endConversationInput = z.object({
+	reason: z.string().describe("Причина завершения (для лога)").optional(),
+});
+
 /**
  * parse с компактной ошибкой: ZodError.message — многострочный JSON issues,
  * а текст исключения уходит модели в tool_result — сворачиваем в одну строку
@@ -57,8 +62,15 @@ function parseInput<Schema extends z.ZodType>(schema: Schema, input: unknown): z
  * Инструменты записи, привязанные к VaultWriter текущего turn'а.
  * Хендлеры валидируют вход parse'ом схемы; ошибка валидации и ошибка writer'а
  * уходят наверх исключением — в is_error их превращает tool-цикл адаптера.
+ * `end_conversation` — сигнал о смене темы (design stage-3 §3); не пишет в vault,
+ * проверяет гард антидребезга и поднимает флаг сворачивания (интеграция — секция 8).
+ * Параметр `endConversationSetup` связывает гард и флаг в один опциональный объект,
+ * чтобы частичное подключение было невозможно на уровне типов.
  */
-export function buildTools(writer: VaultWriter): Tool[] {
+export function buildTools(
+	writer: VaultWriter,
+	endConversationSetup?: { guard: WrapGuardDeps; setWrapFlag: () => void },
+): Tool[] {
 	return [
 		{
 			name: "create_note",
@@ -99,6 +111,30 @@ export function buildTools(writer: VaultWriter): Tool[] {
 					args.notes,
 				);
 				return `Тайтл сохранён: ${path}`;
+			},
+		},
+		{
+			name: "end_conversation",
+			description:
+				"Завершить беседу, когда владелец явно закрыл тему и перешёл к другой. " +
+				"НЕ используй на паузу в разговоре или смену подтемы — только на полное завершение.",
+			inputSchema: z.toJSONSchema(endConversationInput),
+			handler(input) {
+				// Валидируем вход (parseInput выпустит ошибку, если невалиден)
+				parseInput(endConversationInput, input);
+				// Если setup не подключён, это ошибка интеграции (должна быть подключена в секции 8)
+				if (!endConversationSetup) {
+					return "Ошибка: end_conversation не интегрирована с оркестратором";
+				}
+				// Гард антидребезга синхронно проверяется (design §3, §5)
+				const verdict = checkWrapDebounce(endConversationSetup.guard);
+				if (!verdict.allowed) {
+					// Отказ гарда — return причину, флаг не поднимаем
+					return `Не могу свернуть беседу: ${verdict.reason}`;
+				}
+				// Гард пропустил — поднимаем флаг и сообщаем модели
+				endConversationSetup.setWrapFlag();
+				return "Беседа будет свёрнута после моего ответа.";
 			},
 		},
 	];

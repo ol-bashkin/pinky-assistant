@@ -27,6 +27,14 @@ export interface VaultConfig {
 	pullIntervalSeconds: number;
 }
 
+export interface SessionConfig {
+	idleSeconds: number;
+	checkIntervalMinutes: number;
+	minMessagesForSummary: number;
+	minWrapIntervalMinutes: number;
+	summaryMaxAttempts: number;
+}
+
 export interface Settings {
 	telegramToken: string;
 	anthropicApiKey: string;
@@ -38,6 +46,7 @@ export interface Settings {
 	timezone: string;
 	llm: LLMConfig;
 	vault: VaultConfig;
+	session: SessionConfig;
 	personality: string;
 }
 
@@ -49,6 +58,14 @@ const llmSchema = z.object({
 
 const vaultSchema = z.object({
 	pull_interval_seconds: z.number().int().positive().default(300),
+});
+
+const sessionSchema = z.object({
+	idle_seconds: z.number().int().positive().default(14400),
+	check_interval_minutes: z.number().int().positive().default(15),
+	min_messages_for_summary: z.number().int().positive().default(4),
+	min_wrap_interval_minutes: z.number().int().positive().default(15),
+	summary_max_attempts: z.number().int().positive().default(5),
 });
 
 function isValidTimezone(timeZone: string): boolean {
@@ -68,9 +85,10 @@ const configSchema = z.object({
 		.string()
 		.refine(isValidTimezone, "не является валидной IANA-таймзоной (пример: Europe/Moscow)")
 		.default("UTC"),
-	// пустой ключ секции (`llm:`/`vault:`) в YAML даёт null — считаем его отсутствием
+	// пустой ключ секции (`llm:`/`vault:`/`session:`) в YAML даёт null — считаем его отсутствием
 	llm: z.preprocess((v) => v ?? {}, llmSchema).prefault({}),
 	vault: z.preprocess((v) => v ?? {}, vaultSchema).prefault({}),
+	session: z.preprocess((v) => v ?? {}, sessionSchema).prefault({}),
 });
 
 /** Конфиги, отредактированные на Windows, могут содержать BOM (utf-8-sig). */
@@ -140,6 +158,13 @@ export function loadSettings(configPath: string, personalityPath: string): Setti
 		},
 		vault: {
 			pullIntervalSeconds: cfg.vault.pull_interval_seconds,
+		},
+		session: {
+			idleSeconds: cfg.session.idle_seconds,
+			checkIntervalMinutes: cfg.session.check_interval_minutes,
+			minMessagesForSummary: cfg.session.min_messages_for_summary,
+			minWrapIntervalMinutes: cfg.session.min_wrap_interval_minutes,
+			summaryMaxAttempts: cfg.session.summary_max_attempts,
 		},
 		personality,
 	};

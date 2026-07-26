@@ -1,4 +1,5 @@
 import type { Settings } from "./config.js";
+import { wrapConversation } from "./conversation/index.js";
 import type { LLMProvider } from "./llm/types.js";
 import { logger } from "./logger.js";
 import { reindex } from "./memory/index.js";
@@ -15,16 +16,26 @@ export interface VaultSync {
 	commitTurn(message: string): Promise<boolean>;
 }
 
-/** Результат turn'а: куски ответа + отложенный коммит vault. */
+/** Результат turn'а: куски ответа + отложенный хвост (коммит vault, сворачивание). */
 export interface TurnResult {
 	/** Куски ответа для отправки (пусто — отвечать нечем). */
 	chunks: string[];
 	/**
-	 * Коммит-пайплайн vault; хендлер вызывает после отправки кусков — ответ
-	 * не ждёт git (design stage-2-vault, §1). Все ошибки ловит и логирует
-	 * сам: падение коммита не трогает уже доставленный ответ.
+	 * Отложенный хвост turn'а: коммит vault и — если модель просигналила конец
+	 * беседы — сворачивание. Хендлер вызывает после отправки кусков: ответ не
+	 * ждёт ни git, ни выжимку (design stage-2-vault §1, stage-3 §3). Все ошибки
+	 * ловит и логирует сам: падение хвоста не трогает доставленный ответ.
 	 */
 	flush(): Promise<void>;
+}
+
+/**
+ * Сигнал инструмента `end_conversation`: хендлер поднимает флаг, `flush`
+ * читает его после доставки ответа. Объект, а не булева переменная, — чтобы
+ * значение читалось на момент flush'а, а не на момент сборки замыкания.
+ */
+interface EndSignal {
+	raised: boolean;
 }
 
 /**
@@ -50,9 +61,22 @@ export class Orchestrator {
 
 		// свежий writer на каждый turn: dirty и commit message скоуплены turn'ом по построению
 		const writer = new VaultWriter(this.settings.vaultPath, this.settings.timezone);
-		const context = this.memory.getContext(conversationId, this.settings.llm.maxContextMessages);
+		// слой 1 отвязан от беседы: последние N сообщений по времени, иначе сразу
+		// после сворачивания бот терял бы нить на полуслове (design stage-3, §4)
+		const context = this.memory.getRecentMessages(this.settings.llm.maxContextMessages);
 		const system = buildSystemPrompt(this.settings);
-		let response = await this.llm.chat(system, context, buildTools(writer));
+
+		// `end_conversation` только поднимает флаг (гард антидребезга проверяет сам
+		// хендлер инструмента); фактическое сворачивание — во flush, после доставки
+		// ответа владельцу (design stage-3, §3)
+		const endSignal: EndSignal = { raised: false };
+		const tools = buildTools(writer, {
+			guard: { settings: this.settings, memory: this.memory },
+			setWrapFlag: () => {
+				endSignal.raised = true;
+			},
+		});
+		let response = await this.llm.chat(system, context, tools);
 
 		if (!response && writer.dirty) {
 			response = "✓"; // tools отработали, текста нет — молчать нельзя
@@ -68,12 +92,41 @@ export class Orchestrator {
 
 		return {
 			chunks: response ? splitMessage(response) : [],
-			flush: () => this.flush(writer),
+			flush: () => this.flush(writer, conversationId, endSignal),
 		};
 	}
 
+	/**
+	 * Отложенный хвост turn'а: сначала коммит записей, затем — по сигналу модели —
+	 * сворачивание беседы. Оба шага ловят свои ошибки: ответ владельцу уже
+	 * доставлен и от них страдать не должен (design stage-3, §3).
+	 */
+	private async flush(
+		writer: VaultWriter,
+		conversationId: number,
+		endSignal: EndSignal,
+	): Promise<void> {
+		await this.commitVault(writer);
+		if (!endSignal.raised) {
+			return;
+		}
+		try {
+			// свои отказы (пустая беседа, проигранный клейм, падение выжимки)
+			// wrapConversation логирует сам; сюда доходят только сбои БД
+			await wrapConversation(conversationId, {
+				settings: this.settings,
+				memory: this.memory,
+				llm: this.llm,
+				vaultGit: this.vaultGit,
+			});
+		} catch (err) {
+			// беседа осталась кандидатом фонового прохода — потеряна только скорость
+			log.error({ err, conversationId }, "deferred conversation wrap failed");
+		}
+	}
+
 	/** Один коммит на turn; reindex — после commit (порт bot/handlers/messages.py). */
-	private async flush(writer: VaultWriter): Promise<void> {
+	private async commitVault(writer: VaultWriter): Promise<void> {
 		if (!writer.dirty) {
 			return;
 		}

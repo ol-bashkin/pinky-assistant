@@ -25,7 +25,8 @@ export function makeMessages(orchestrator: Orchestrator): Composer<Context> {
 		for (const chunk of turn.chunks) {
 			await ctx.reply(chunk);
 		}
-		// коммит vault — после доставки ответа; свои ошибки flush логирует сам
+		// хвост turn'а — после доставки ответа: коммит vault и, если модель
+		// просигналила конец беседы, сворачивание; свои ошибки flush логирует сам
 		await turn.flush();
 	});
 

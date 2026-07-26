@@ -18,12 +18,12 @@
 >   парсит biome как ESLint) перепроверять через
 >   `./node_modules/.bin/biome check .`.
 
-- [ ] 1.1 Установить `croner` как рантайм-зависимость (версия — по
+- [x] 1.1 Установить `croner` как рантайм-зависимость (версия — по
       `npm view croner version`, не из памяти модели)
-- [ ] 1.2 Проверить целостность `package-lock.json`: top-level записи
+- [x] 1.2 Проверить целостность `package-lock.json`: top-level записи
       `node_modules/@emnapi/core` и `node_modules/@emnapi/runtime`
       присутствуют, точные пины в devDependencies не тронуты
-- [ ] 1.3 DoD: `npm ci` отрабатывает на чистом дереве; `docker compose build`
+- [x] 1.3 DoD: `npm ci` отрабатывает на чистом дереве; `docker compose build`
       проходит (шаг `npm ci` не падает). Docker недоступен → секция
       останавливается BLOCKED с точной ошибкой и остальными зелёными
       проверками
@@ -44,16 +44,16 @@
 >   config.yaml.example — секция с комментарием к каждому ключу. Ложный rc=1
 >   от `npm run lint` перепроверять `./node_modules/.bin/biome check .`.
 
-- [ ] 2.1 `src/config.ts`: zod-схема секции `session` (пять ключей,
+- [x] 2.1 `src/config.ts`: zod-схема секции `session` (пять ключей,
       положительные целые, дефолты 14400 / 15 / 4 / 15 / 5; пустой ключ
       `session:` = отсутствие секции), `Settings.session` с camelCase-полями
-- [ ] 2.2 `instances/template/config.yaml.example`: секция `session` со
+- [x] 2.2 `instances/template/config.yaml.example`: секция `session` со
       всеми ключами, дефолтами и комментарием, что каждый делает
-- [ ] 2.3 Юнит-тесты: дефолты при отсутствующей и при пустой секции,
+- [x] 2.3 Юнит-тесты: дефолты при отсутствующей и при пустой секции,
       частично заданная секция, невалидное значение (0, отрицательное,
       строка) → внятная ошибка с полем и файлом; существующие проверки
       BOM/timezone остаются зелёными
-- [ ] 2.4 DoD: `npm run typecheck && npm run lint && npm test` — зелёные,
+- [x] 2.4 DoD: `npm run typecheck && npm run lint && npm test` — зелёные,
       новые тесты видны в прогоне
 
 ## 3. Память: миграция 002 и API сворачивания
@@ -79,30 +79,30 @@
 >   sleep'ом. Ложный rc=1 от `npm run lint` перепроверять
 >   `./node_modules/.bin/biome check .`.
 
-- [ ] 3.1 `migrations/002_conversations_wrap.sql`: шесть ADD COLUMN с
+- [x] 3.1 `migrations/002_conversations_wrap.sql`: шесть ADD COLUMN с
       комментарием-шпаргалкой по состояниям беседы (активна / закрыта-
       несвёрнута / pending / done / skipped / failed)
-- [ ] 3.2 `src/memory/store.ts`: `saveMessage` обновляет `last_message_at`;
+- [x] 3.2 `src/memory/store.ts`: `saveMessage` обновляет `last_message_at`;
       `getContext` заменён на `getRecentMessages(limit)` (последние N по
       времени, без привязки к беседе, хронологический порядок)
-- [ ] 3.3 `src/memory/store.ts`: `getConversationMessages(id)` (все
+- [x] 3.3 `src/memory/store.ts`: `getConversationMessages(id)` (все
       сообщения беседы с `created_at`, без лимита),
       `findConversationsToWrap(idleSeconds)` (не свёрнутые, с
       `last_message_at`, и закрытые ИЛИ затихшие; порядок по id),
       `findPendingSummaries(maxAttempts)`
-- [ ] 3.4 `src/memory/store.ts`: `claimForWrap(id)` — атомарный UPDATE
+- [x] 3.4 `src/memory/store.ts`: `claimForWrap(id)` — атомарный UPDATE
       (`wrapped_at = now`, `ended_at = COALESCE(ended_at, now)`,
       `summary_status = 'pending'`, `WHERE id = ? AND wrapped_at IS NULL`),
       возвращает признак успеха; пометки исхода (`log_path`,
       `summary_path` + `done`, инкремент попыток → `pending`/`failed`,
       `skipped`); `lastWrapAt()`
-- [ ] 3.5 Интеграционные тесты на реальном SQLite: применение 002 поверх
+- [x] 3.5 Интеграционные тесты на реальном SQLite: применение 002 поверх
       базы версии 1 (старые строки валидны, `summary_attempts` = 0),
       движение `last_message_at`, `getRecentMessages` через границу беседы,
       кандидаты и не-кандидаты (свёрнутая, пустая, живая, `skipped`,
       `failed`), двойной клейм (второй возвращает отказ), клейм не
       переписывает существующий `ended_at`
-- [ ] 3.6 DoD: `npm run typecheck && npm run lint && npm test` — зелёные
+- [x] 3.6 DoD: `npm run typecheck && npm run lint && npm test` — зелёные
 
 ## 4. Vault: лог и выжимка беседы
 
@@ -126,23 +126,23 @@
 >   обоих файлов. Ложный rc=1 от `npm run lint` перепроверять
 >   `./node_modules/.bin/biome check .`.
 
-- [ ] 4.1 `src/vault/writer.ts`: `saveConversationLog(transcript, startedAt)`
+- [x] 4.1 `src/vault/writer.ts`: `saveConversationLog(transcript, startedAt)`
       — файл `conversations/<штамп>-log.md` без frontmatter, тело с
       гарантированным `\n` в конце, каталог создаётся при отсутствии
-- [ ] 4.2 `src/vault/writer.ts`: `saveConversationSummary(summary,
+- [x] 4.2 `src/vault/writer.ts`: `saveConversationSummary(summary,
       logRelPath, startedAt)` — frontmatter (`created`, `type: conversation`),
       тело выжимки, пустая строка, строка со ссылкой-wikilink на лог
-- [ ] 4.3 Обе записи регистрируются частью commit message
+- [x] 4.3 Обе записи регистрируются частью commit message
       `conversation: <штамп>` и действием «выжимка беседы» (дедупликация —
       существующим механизмом)
-- [ ] 4.4 `docs/vault-format.md`: раздел про `conversations/` — имена
+- [x] 4.4 `docs/vault-format.md`: раздел про `conversations/` — имена
       файлов (штамп по началу беседы), frontmatter выжимки, отсутствие
       frontmatter у лога, формат реплик, ссылка выжимка → лог
-- [ ] 4.5 Юнит-тесты: имена по штампу начала (а не момента записи), лог без
+- [x] 4.5 Юнит-тесты: имена по штампу начала (а не момента записи), лог без
       frontmatter и с `\n`, коллизия штампа → суффикс, frontmatter выжимки
       parse-back через gray-matter, ссылка на лог присутствует и указывает
       на реальный файл, commit message — одна часть `conversation: …`
-- [ ] 4.6 DoD: `npm run typecheck && npm run lint && npm test` — зелёные
+- [x] 4.6 DoD: `npm run typecheck && npm run lint && npm test` — зелёные
 
 ## 5. Conversation: транскрипт, сворачивание, fail-safe
 
@@ -172,31 +172,31 @@
 >   транскрипт из messages и НЕ переписывает лог. Ложный rc=1 от
 >   `npm run lint` перепроверять `./node_modules/.bin/biome check .`.
 
-- [ ] 5.1 `src/conversation/transcript.ts`: `renderTranscript(messages)` —
+- [x] 5.1 `src/conversation/transcript.ts`: `renderTranscript(messages)` —
       порт `render_transcript` (метки ролей, разделитель — пустая строка,
       неизвестная роль → сырое значение)
-- [ ] 5.2 `src/conversation/wrap.ts`: `SUMMARY_SYSTEM_PROMPT` дословно из
+- [x] 5.2 `src/conversation/wrap.ts`: `SUMMARY_SYSTEM_PROMPT` дословно из
       референса; `wrapConversation(conversationId, deps)` — порядок шагов
       из design §6 (лог до экстракции, коммит в обеих ветках, статусы),
       возврат «свернул / нечего сворачивать»
-- [ ] 5.3 Порог и клейм: беседа короче порога → `dailyAppend` транскрипта
+- [x] 5.3 Порог и клейм: беседа короче порога → `dailyAppend` транскрипта
       и статус `skipped` без вызова LLM; в остальных случаях — клейм через
       `claimForWrap`, проигравший выходит без записи и без ошибки
-- [ ] 5.4 Ретрай выжимки: `retrySummary(conversationId, deps)` —
+- [x] 5.4 Ретрай выжимки: `retrySummary(conversationId, deps)` —
       перерендер транскрипта, вызов LLM, запись выжимки рядом с
       существующим логом; лог не переписывается; потолок попыток →
       `failed` с ошибкой в лог
-- [ ] 5.5 `src/conversation/index.ts`: узкий публичный вход
+- [x] 5.5 `src/conversation/index.ts`: узкий публичный вход
       (`wrapConversation`, `retrySummary`, гард антидребезга,
       `renderTranscript`)
-- [ ] 5.6 Юнит-тесты на фейковых LLM/memory/vault: рендер транскрипта,
+- [x] 5.6 Юнит-тесты на фейковых LLM/memory/vault: рендер транскрипта,
       пустая беседа → false, коротышка → daily и `skipped` без вызова LLM,
       обычное сворачивание → лог + выжимка + `done` + коммит, падение
       экстракции → лог записан и закоммичен, статус `pending`, попытки
       растут, ретрай дописывает выжимку и не трогает лог, потолок →
       `failed`, проигравший клейм ничего не пишет, падение коммита не
       отменяет пометок
-- [ ] 5.7 DoD: `npm run typecheck && npm run lint && npm test` — зелёные
+- [x] 5.7 DoD: `npm run typecheck && npm run lint && npm test` — зелёные
 
 ## 6. Scheduler: croner-джоба и idle-reaper
 
@@ -220,22 +220,22 @@
 >   Ложный rc=1 от `npm run lint` перепроверять
 >   `./node_modules/.bin/biome check .`.
 
-- [ ] 6.1 `src/scheduler/reaper.ts`: `runIdleReaper(deps)` — кандидаты на
+- [x] 6.1 `src/scheduler/reaper.ts`: `runIdleReaper(deps)` — кандидаты на
       сворачивание и на ретрай выжимки, изоляция ошибок по беседе,
       info-лог на каждую свёрнутую, ничего в Telegram
-- [ ] 6.2 `src/scheduler/index.ts`: создание croner-задачи с периодом
+- [x] 6.2 `src/scheduler/index.ts`: создание croner-задачи с периодом
       `session.checkIntervalMinutes`, таймзоной бота и защитой от
       наложения проходов; возврат ручки для остановки
-- [ ] 6.3 Юнит-тесты на фейках: затихшая сворачивается, живая — нет,
+- [x] 6.3 Юнит-тесты на фейках: затихшая сворачивается, живая — нет,
       закрытая-несвёрнутая сворачивается, пустая пропускается, падение на
       одной беседе не мешает остальным, `pending` уходит в ретрай,
       `failed`/`skipped` не берутся, в чат ничего не отправляется
-- [ ] 6.4 DoD: `npm run typecheck && npm run lint && npm test` — зелёные;
+- [x] 6.4 DoD: `npm run typecheck && npm run lint && npm test` — зелёные;
       синтаксис croner подтверждён актуальными доками (Context7), не памятью
 
 ## 7. Tools и промпт: end_conversation
 
-> files: src/tools/definitions.ts, src/prompt.ts, tests/unit/tools.test.ts, tests/unit/prompt.test.ts
+> files: src/tools/definitions.ts, src/prompt.ts, tests/integration/tools.test.ts, tests/unit/prompt.test.ts
 > depends_on: [5]
 > tier: standard
 > brief: Четвёртый инструмент Claude — `end_conversation` (в питон-референсе
@@ -254,19 +254,19 @@
 >   подтемы); остальной текст правил не переписывать. Ложный rc=1 от
 >   `npm run lint` перепроверять `./node_modules/.bin/biome check .`.
 
-- [ ] 7.1 `src/tools/definitions.ts`: zod-схема и описание
+- [x] 7.1 `src/tools/definitions.ts`: zod-схема и описание
       `end_conversation` на русском; JSON Schema — тем же механизмом, что у
       существующих инструментов
-- [ ] 7.2 Хендлер: проверка гарда антидребезга, подъём флага отложенного
+- [x] 7.2 Хендлер: проверка гарда антидребезга, подъём флага отложенного
       сворачивания, тексты результата для принятого и отклонённого сигнала;
       запись в vault не выполняется
-- [ ] 7.3 `src/prompt.ts`: абзац про `end_conversation` в правилах работы с
+- [x] 7.3 `src/prompt.ts`: абзац про `end_conversation` в правилах работы с
       инструментами (существующий текст правил сохранить)
-- [ ] 7.4 Юнит-тесты: инструментов ровно четыре, схема `end_conversation`
+- [x] 7.4 Юнит-тесты: инструментов ровно четыре, схема `end_conversation`
       валидна, сигнал поднимает флаг и не трогает `writer.dirty`, отказ
       гарда возвращает причину и флага не поднимает, промпт содержит новый
       абзац и прежние правила
-- [ ] 7.5 DoD: `npm run typecheck && npm run lint && npm test` — зелёные
+- [x] 7.5 DoD: `npm run typecheck && npm run lint && npm test` — зелёные
 
 ## 8. Интеграция: turn, команды, composition root
 
@@ -295,24 +295,24 @@
 >   задачи в graceful shutdown рядом с закрытием сервера. Ложный rc=1 от
 >   `npm run lint` перепроверять `./node_modules/.bin/biome check .`.
 
-- [ ] 8.1 `src/orchestrator.ts`: контекст из `getRecentMessages`; проброс
+- [x] 8.1 `src/orchestrator.ts`: контекст из `getRecentMessages`; проброс
       флага конца беседы в `buildTools`; `flush()` — коммит turn'а, затем
       отложенное сворачивание с перехватом и логированием ошибок
-- [ ] 8.2 `src/handlers/commands.ts`: `/start` и `/end` с репликами голосом
+- [x] 8.2 `src/handlers/commands.ts`: `/start` и `/end` с репликами голосом
       personality и фолбэками, typing на время работы, `/end` без беседы →
       «Пока нечего сворачивать.», новая подсказка о неизвестной команде;
       `/new` удалена
-- [ ] 8.3 `src/main.ts`: стартовый проход реапера до приёма сообщений,
+- [x] 8.3 `src/main.ts`: стартовый проход реапера до приёма сообщений,
       запуск периодической задачи, её остановка при shutdown; провязка
       зависимостей по правилам docs/architecture.md
-- [ ] 8.4 Юнит-тесты оркестратора: turn без сигнала ведёт себя как этап 2
+- [x] 8.4 Юнит-тесты оркестратора: turn без сигнала ведёт себя как этап 2
       (существующие тесты зелёные), turn с сигналом — ответ доставлен и
       только потом сворачивание, падение сворачивания не трогает ответ,
       контекст собирается через границу беседы
-- [ ] 8.5 Юнит-тесты команд на фейках: `/end` сворачивает и отвечает
+- [x] 8.5 Юнит-тесты команд на фейках: `/end` сворачивает и отвечает
       прощанием, `/end` без беседы не зовёт LLM, `/start` отвечает репликой
       модели, фолбэк при ошибке LLM, неизвестная команда не уходит в LLM
-- [ ] 8.6 DoD: `npm run typecheck && npm run lint && npm test` — зелёные
+- [x] 8.6 DoD: `npm run typecheck && npm run lint && npm test` — зелёные
 
 ## 9. Верификация этапа
 
@@ -333,24 +333,24 @@
 >   секция останавливается BLOCKED с описанием, что осталось прогнать
 >   владельцу.
 
-- [ ] 9.1 Полный прогон: `npm run typecheck && npm run lint && npm test` —
+- [x] 9.1 Полный прогон: `npm run typecheck && npm run lint && npm test` —
       всё зелёное
-- [ ] 9.2 Живой smoke, сворачивание по команде: диалог из нескольких реплик
+- [x] 9.2 Живой smoke, сворачивание по команде: диалог из нескольких реплик
       → `/end` → в `conversations/` появились `<штамп>-log.md` и
       `<штамп>-summary.md`, выжимка ссылается wikilink'ом на лог, в git
       коммит `conversation: <штамп>`, в базе `summary_status = 'done'`,
       владельцу пришло прощание голосом personality
-- [ ] 9.3 Живой smoke, порог и тишина: беседа из двух реплик → сворачивание
+- [x] 9.3 Живой smoke, порог и тишина: беседа из двух реплик → сворачивание
       уходит записью в `daily/` без файлов в `conversations/` и без вызова
       LLM; затихшая беседа сворачивается фоновым проходом молча (в чат
       ничего не приходит)
-- [ ] 9.4 Живой smoke, рестарт: незакрытая беседа переживает перезапуск
+- [x] 9.4 Живой smoke, рестарт: незакрытая беседа переживает перезапуск
       (контекст на месте); беседа с истёкшей паузой сворачивается стартовым
       проходом до приёма сообщений
-- [ ] 9.5 Fail-safe: смоделировать падение экстракции (например, заведомо
+- [x] 9.5 Fail-safe: смоделировать падение экстракции (например, заведомо
       неверная модель в конфиге стенда на один прогон) → лог записан и
       закоммичен, статус `pending`, следующий проход дописывает выжимку
       рядом с существующим логом
-- [ ] 9.6 `openspec validate --changes stage-3-conversation-wrapping`;
+- [x] 9.6 `openspec validate --changes stage-3-conversation-wrapping`;
       пройтись по сценариям всех семи спек-дельт и подтвердить соответствие
       реализации

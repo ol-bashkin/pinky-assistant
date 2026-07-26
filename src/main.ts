@@ -10,6 +10,7 @@ import { openDb, runMigrations } from "./memory/db.js";
 import { MemoryStore } from "./memory/store.js";
 import { ownerOnly } from "./middlewares.js";
 import { Orchestrator } from "./orchestrator.js";
+import { initializeScheduler } from "./scheduler/index.js";
 import { createBotServer } from "./server.js";
 import { periodicPull, VaultGit } from "./vault/git.js";
 import { initVault } from "./vault/init.js";
@@ -54,24 +55,33 @@ async function main(): Promise<void> {
 
 	const bot = new Bot(settings.telegramToken);
 	bot.use(ownerOnly(settings.ownerId));
-	bot.use(makeCommands(settings, memory));
+	bot.use(makeCommands(settings, memory, llm, vaultGit));
 	bot.use(makeMessages(orchestrator));
 
 	// фоновый pull правок из Obsidian; ошибки итерации в лог, цикл живёт
 	periodicPull(vaultGit, settings.vault.pullIntervalSeconds);
 
+	// досворачивание хвоста и периодическая задача — строго до приёма апдейтов:
+	// стартовый проход initializeScheduler делает синхронно и сам ловит его ошибки
+	// (design stage-3, §8), второго вызова реапера здесь быть не должно
+	const stopScheduler = await initializeScheduler({ settings, memory, llm, vaultGit });
+
 	try {
 		if (settings.webhookHost) {
-			await serveWebhook(settings, bot);
+			await serveWebhook(settings, bot, stopScheduler);
 		} else {
-			await servePolling(bot);
+			await servePolling(bot, stopScheduler);
 		}
 	} finally {
 		db.close();
 	}
 }
 
-async function serveWebhook(settings: Settings, bot: Bot): Promise<void> {
+async function serveWebhook(
+	settings: Settings,
+	bot: Bot,
+	stopScheduler: () => void,
+): Promise<void> {
 	const { secret, path } = resolveWebhookSecretAndPath(settings.webhookSecret);
 	await bot.init(); // webhookCallback не делает init сам (в отличие от bot.start)
 	await bot.api.setWebhook(`${settings.webhookHost}${path}`, {
@@ -86,6 +96,9 @@ async function serveWebhook(settings: Settings, bot: Bot): Promise<void> {
 	await new Promise<void>((resolve) => {
 		const stop = (): void => {
 			log.info("Shutdown signal received, cleaning up");
+			// периодика останавливается рядом с сервером: незавершённая джоба
+			// не должна держать процесс
+			stopScheduler();
 			server.close(() => resolve());
 		};
 		process.once("SIGTERM", stop);
@@ -93,10 +106,14 @@ async function serveWebhook(settings: Settings, bot: Bot): Promise<void> {
 	});
 }
 
-async function servePolling(bot: Bot): Promise<void> {
+async function servePolling(bot: Bot, stopScheduler: () => void): Promise<void> {
 	log.info("WEBHOOK_HOST not set — using polling (development mode)");
-	process.once("SIGTERM", () => void bot.stop());
-	process.once("SIGINT", () => void bot.stop());
+	const stop = (): void => {
+		stopScheduler();
+		void bot.stop();
+	};
+	process.once("SIGTERM", stop);
+	process.once("SIGINT", stop);
 	await bot.start();
 }
 

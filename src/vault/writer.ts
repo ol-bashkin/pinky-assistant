@@ -6,7 +6,7 @@
  * квотил бы их как потенциальный timestamp); null для пустых полей.
  */
 
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { CORE_SCHEMA, dump } from "js-yaml";
 import { formatDate, formatTime } from "../time.js";
@@ -25,6 +25,16 @@ export const MEDIA_STATUSES = ["want", "watching", "done", "dropped"] as const;
 function dumpNote(metadata: Record<string, unknown>, body: string): string {
 	const fm = dump(metadata, { schema: CORE_SCHEMA }).trim();
 	return `---\n${fm}\n---\n\n${body.trim()}\n`;
+}
+
+/**
+ * Штамп времени начала беседы: YYYY-MM-DD-HHMM (без двоеточия в часах).
+ * Используется в именах файлов conversations/.
+ */
+function formatConversationStamp(date: Date, timeZone: string): string {
+	const datePart = formatDate(date, timeZone);
+	const timePart = formatTime(date, timeZone).replace(":", "");
+	return `${datePart}-${timePart}`;
 }
 
 /** Записи одного turn'а: пишет файлы сразу, копит пути и части commit message. */
@@ -130,5 +140,59 @@ export class VaultWriter {
 		const path = uniquePath(join(this.vault, "media"), makeSlug(title));
 		writeFileSync(path, dumpNote(meta, notes ?? ""), "utf8");
 		return this.record(path, `media: ${title}`, `тайтл «${title}»`);
+	}
+
+	/**
+	 * Дословный лог беседы без frontmatter.
+	 * Транскрипт — `**Пользователь:** …` / `**Ассистент:** …`, файл заканчивается `\n`.
+	 * Имя файла — по времени начала беседы: conversations/YYYY-MM-DD-HHMM-log.md.
+	 * Коллизии разрешаются суффиксом (-2, -3, …).
+	 * Возврат — путь файла относительно vault.
+	 */
+	saveConversationLog(transcript: string, startedAt: Date): string {
+		const dir = join(this.vault, "conversations");
+		mkdirSync(dir, { recursive: true });
+
+		const stamp = formatConversationStamp(startedAt, this.timeZone);
+		const slug = `${stamp}-log`;
+		const path = uniquePath(dir, slug);
+
+		// Гарантированно завершается `\n`
+		const body = transcript.endsWith("\n") ? transcript : `${transcript}\n`;
+		writeFileSync(path, body, "utf8");
+
+		return this.record(path, `conversation: ${stamp}`, "выжимка беседы");
+	}
+
+	/**
+	 * Выжимка беседы с frontmatter и ссылкой на дословный лог.
+	 * Frontmatter: `created` (дата начала беседы, YYYY-MM-DD), `type: conversation`.
+	 * Тело: текст выжимки, затем пустая строка и строка `Дословный лог: [[conversations/<имя лога без .md>]]`.
+	 * Возврат — путь файла относительно vault.
+	 */
+	saveConversationSummary(summary: string, logRelPath: string, startedAt: Date): string {
+		const dir = join(this.vault, "conversations");
+		mkdirSync(dir, { recursive: true });
+
+		const stamp = formatConversationStamp(startedAt, this.timeZone);
+		const datePart = formatDate(startedAt, this.timeZone);
+		const slug = `${stamp}-summary`;
+		const path = uniquePath(dir, slug);
+
+		// Извлекаем имя лога без расширения из logRelPath (например, "conversations/2026-07-25-1432-log" → "2026-07-25-1432-log")
+		const logNameWithoutExt = logRelPath.replace(/\.md$/, "").split("/").pop() ?? "log";
+
+		const meta = {
+			created: datePart,
+			type: "conversation",
+		};
+
+		// Тело: выжимка, пустая строка, ссылка на лог
+		const body = `${summary.trim()}\n\nДословный лог: [[conversations/${logNameWithoutExt}]]`;
+
+		const content = dumpNote(meta, body);
+		writeFileSync(path, content, "utf8");
+
+		return this.record(path, `conversation: ${stamp}`, "выжимка беседы");
 	}
 }

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,6 +28,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.restoreAllMocks(); // тесты сворачивания подменяют методы реального стора
 	db.close();
 	rmSync(vault, { recursive: true, force: true });
 });
@@ -44,6 +45,13 @@ function makeSettings(): Settings {
 		timezone: "UTC",
 		llm: { model: "m", maxContextMessages: 15, maxTokens: 4096 },
 		vault: { pullIntervalSeconds: 300 },
+		session: {
+			idleSeconds: 14400,
+			checkIntervalMinutes: 15,
+			minMessagesForSummary: 4,
+			minWrapIntervalMinutes: 15,
+			summaryMaxAttempts: 5,
+		},
 		personality: "Ты — Юкки.",
 	};
 }
@@ -53,8 +61,40 @@ function makeOrchestrator(chat: LLMProvider["chat"], settings = makeSettings()):
 }
 
 function lastStored(): string | undefined {
-	const conv = memory.getActiveConversationId() as number;
-	return memory.getContext(conv).at(-1)?.content;
+	return memory.getRecentMessages().at(-1)?.content;
+}
+
+interface WrapRow {
+	wrapped_at: string | null;
+	ended_at: string | null;
+	summary_status: string | null;
+	log_path: string | null;
+	summary_path: string | null;
+}
+
+/** Состояние сворачивания беседы прямо из БД — оркестратор его не отдаёт. */
+function wrapRow(conversationId: number): WrapRow {
+	return db
+		.prepare(
+			`SELECT wrapped_at, ended_at, summary_status, log_path, summary_path
+			 FROM conversations WHERE id = ?`,
+		)
+		.get(conversationId) as WrapRow;
+}
+
+/**
+ * Фейк модели, зовущей `end_conversation`: вызов выжимки узнаём по отсутствию
+ * инструментов (сворачивание ходит к LLM без них), tool_result'ы копим наружу.
+ */
+function chatWithEndSignal(reply: string, toolResults: string[]): LLMProvider["chat"] {
+	return async (_system: string, _messages: ChatMessage[], tools?: Tool[]) => {
+		if (tools === undefined) {
+			return "выжимка беседы";
+		}
+		const end = tools.find((t) => t.name === "end_conversation");
+		toolResults.push(await (end?.handler({ reason: "сменили тему" }) ?? "инструмента нет"));
+		return reply;
+	};
 }
 
 describe("Orchestrator.handleTurn", () => {
@@ -70,11 +110,15 @@ describe("Orchestrator.handleTurn", () => {
 		expect(call?.[0]).toMatch(/^Ты — Юкки\./); // system prompt начинается с personality
 		expect(call?.[0]).toContain("Как работать с записью");
 		expect(call?.[1]).toEqual([{ role: "user", content: "привет" }]);
-		expect(call?.[2]?.map((t) => t.name)).toEqual(["create_note", "daily_append", "save_media"]);
+		expect(call?.[2]?.map((t) => t.name)).toEqual([
+			"create_note",
+			"daily_append",
+			"save_media",
+			"end_conversation",
+		]);
 
-		const conv = memory.getActiveConversationId();
-		expect(conv).not.toBeNull();
-		expect(memory.getContext(conv as number).map((m) => m.content)).toEqual([
+		expect(memory.getActiveConversationId()).not.toBeNull();
+		expect(memory.getRecentMessages().map((m) => m.content)).toEqual([
 			"привет",
 			"ответ модели", // без tools-вызовов — без маркера, как на этапе 1
 		]);
@@ -116,8 +160,7 @@ describe("Orchestrator.handleTurn", () => {
 		const turn = await orchestrator.handleTurn("привет");
 
 		expect(turn.chunks).toEqual([]);
-		const conv = memory.getActiveConversationId() as number;
-		expect(memory.getContext(conv).map((m) => m.role)).toEqual(["user"]);
+		expect(memory.getRecentMessages().map((m) => m.role)).toEqual(["user"]);
 	});
 
 	it("ошибка LLM пробрасывается, но реплика владельца уже сохранена", async () => {
@@ -126,8 +169,7 @@ describe("Orchestrator.handleTurn", () => {
 		});
 
 		await expect(orchestrator.handleTurn("привет")).rejects.toThrow("api down");
-		const conv = memory.getActiveConversationId() as number;
-		expect(memory.getContext(conv).map((m) => m.content)).toEqual(["привет"]);
+		expect(memory.getRecentMessages().map((m) => m.content)).toEqual(["привет"]);
 	});
 
 	it("длинный ответ нарезается на куски", async () => {
@@ -196,5 +238,121 @@ describe("Orchestrator.handleTurn", () => {
 		await turn.flush();
 
 		expect(vaultGit.commitTurn).not.toHaveBeenCalled();
+	});
+});
+
+describe("Orchestrator: отложенное сворачивание по сигналу модели", () => {
+	/** Порог в 2 сообщения: один turn (реплика + ответ) уже даёт лог с выжимкой. */
+	function settingsWithThreshold(minMessages: number): Settings {
+		const settings = makeSettings();
+		settings.session.minMessagesForSummary = minMessages;
+		return settings;
+	}
+
+	it("turn без сигнала беседу не сворачивает (поведение этапа 2)", async () => {
+		const orchestrator = makeOrchestrator(async () => "просто ответ");
+
+		const turn = await orchestrator.handleTurn("привет");
+		const conv = memory.getActiveConversationId() as number;
+		await turn.flush();
+
+		expect(wrapRow(conv)).toMatchObject({ wrapped_at: null, ended_at: null });
+	});
+
+	it("ответ доставлен первым, сворачивание — только во flush", async () => {
+		const toolResults: string[] = [];
+		const chat = vi.fn(chatWithEndSignal("Хорошо, закрываю тему.", toolResults));
+		const orchestrator = makeOrchestrator(chat, settingsWithThreshold(2));
+
+		const turn = await orchestrator.handleTurn("на этом всё, давай о другом");
+		const conv = memory.getActiveConversationId() as number;
+
+		expect(turn.chunks).toEqual(["Хорошо, закрываю тему."]);
+		expect(toolResults).toEqual(["Беседа будет свёрнута после моего ответа."]);
+		// ответ владельцу уже собран, а к выжимке ещё не ходили и беседу не тронули
+		expect(chat).toHaveBeenCalledTimes(1);
+		expect(wrapRow(conv).wrapped_at).toBeNull();
+
+		await turn.flush();
+
+		expect(chat).toHaveBeenCalledTimes(2); // второй вызов — выжимка, без инструментов
+		const row = wrapRow(conv);
+		expect(row.wrapped_at).not.toBeNull();
+		expect(row.ended_at).not.toBeNull(); // клейм закрыл беседу
+		expect(row.summary_status).toBe("done");
+		expect(row.log_path).toMatch(/^conversations\/.+-log\.md$/);
+		expect(row.summary_path).toMatch(/^conversations\/.+-summary\.md$/);
+		expect(existsSync(join(vault, row.log_path as string))).toBe(true);
+		expect(existsSync(join(vault, row.summary_path as string))).toBe(true);
+		expect(vaultGit.commitTurn).toHaveBeenCalledWith(expect.stringMatching(/^conversation: /));
+	});
+
+	it("падение сворачивания не трогает уже доставленный ответ", async () => {
+		const toolResults: string[] = [];
+		const orchestrator = makeOrchestrator(
+			chatWithEndSignal("Ага, сменим.", toolResults),
+			settingsWithThreshold(2),
+		);
+		vi.spyOn(memory, "claimForWrap").mockImplementation(() => {
+			throw new Error("db locked");
+		});
+
+		const turn = await orchestrator.handleTurn("закончили с этим");
+		expect(turn.chunks).toEqual(["Ага, сменим."]);
+		const storedBefore = lastStored();
+		const conv = memory.getActiveConversationId() as number;
+
+		await expect(turn.flush()).resolves.toBeUndefined();
+
+		expect(lastStored()).toBe(storedBefore);
+		// беседа осталась незакрытой — её подберёт фоновый проход
+		expect(wrapRow(conv)).toMatchObject({ wrapped_at: null, log_path: null });
+	});
+
+	it("контекст следующего turn'а перешагивает границу свёрнутой беседы", async () => {
+		const seen: ChatMessage[][] = [];
+		let signalOnce = true;
+		const chat = async (_system: string, messages: ChatMessage[], tools?: Tool[]) => {
+			if (tools === undefined) {
+				return "выжимка беседы";
+			}
+			seen.push(messages);
+			if (signalOnce) {
+				signalOnce = false;
+				await tools.find((t) => t.name === "end_conversation")?.handler({});
+			}
+			return "ок";
+		};
+		const orchestrator = makeOrchestrator(chat, settingsWithThreshold(2));
+
+		const first = await orchestrator.handleTurn("первое");
+		const wrapped = memory.getActiveConversationId() as number;
+		await first.flush();
+
+		const second = await orchestrator.handleTurn("второе");
+		await second.flush();
+
+		// новая беседа, но слой 1 всё ещё видит реплики свёрнутой (design §4)
+		expect(memory.getActiveConversationId()).not.toBe(wrapped);
+		expect(wrapRow(wrapped).summary_status).toBe("done");
+		expect(seen[1]?.map((m) => m.content)).toEqual(["первое", "ок", "второе"]);
+	});
+
+	it("антидребезг отказывает второму сигналу подряд, беседа остаётся живой", async () => {
+		const toolResults: string[] = [];
+		const orchestrator = makeOrchestrator(
+			chatWithEndSignal("Как скажешь.", toolResults),
+			settingsWithThreshold(2),
+		);
+
+		const first = await orchestrator.handleTurn("закончили с этим");
+		await first.flush(); // время сворачивания легло в БД — гард его увидит
+
+		const second = await orchestrator.handleTurn("и с этим тоже");
+		const conv = memory.getActiveConversationId() as number;
+		await second.flush();
+
+		expect(toolResults[1]).toMatch(/^Не могу свернуть беседу: предыдущее сворачивание было/);
+		expect(wrapRow(conv).wrapped_at).toBeNull();
 	});
 });

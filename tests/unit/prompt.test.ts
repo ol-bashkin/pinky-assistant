@@ -37,23 +37,33 @@ describe("buildSystemPrompt", () => {
 	it("собирает полный порядок: personality, дата, профиль, правила tools", () => {
 		writeFileSync(join(vault, "_profile.md"), "Владелец: Олег", "utf8");
 
-		const parts = buildSystemPrompt(makeSettings()).split("\n\n");
+		const prompt = buildSystemPrompt(makeSettings());
+		const parts = prompt.split("\n\n");
 
-		expect(parts).toHaveLength(4);
+		// TOOL_USAGE_RULES содержит \n\n внутри (разделение абзацев), так что parts будет 5
+		expect(parts).toHaveLength(5);
 		expect(parts[0]).toBe("Ты — Юкки.");
 		expect(parts[1]).toMatch(DATE_LINE);
 		expect(parts[2]).toBe("Профиль владельца:\nВладелец: Олег");
+		// Правила tools разбиты на два абзаца из-за \n\n внутри TOOL_USAGE_RULES
 		expect(parts[3]).toMatch(/^Как работать с записью \(create_note, daily_append, save_media\)/);
 		expect(parts[3]).toContain("«[записано: …]»");
+		expect(parts[4]).toMatch(/^end_conversation/);
+		expect(parts[4]).toContain("явного завершения беседы");
+		// Проверяем, что оба абзаца есть в полном промпте
+		expect(prompt).toContain("Как работать с записью");
+		expect(prompt).toContain("end_conversation");
 	});
 
 	it("пропускает блок профиля, когда _profile.md нет", () => {
 		const parts = buildSystemPrompt(makeSettings()).split("\n\n");
 
-		expect(parts).toHaveLength(3);
+		// parts: personality, date, rules-1, rules-2 = 4 (из-за \n\n внутри TOOL_USAGE_RULES)
+		expect(parts).toHaveLength(4);
 		expect(parts[0]).toBe("Ты — Юкки.");
 		expect(parts[1]).toMatch(DATE_LINE);
 		expect(parts[2]).toMatch(/^Как работать с записью/);
+		expect(parts[3]).toMatch(/^end_conversation/);
 	});
 
 	it("BOM в _profile.md не попадает в prompt (trim срезает U+FEFF)", () => {
@@ -69,15 +79,18 @@ describe("buildSystemPrompt", () => {
 
 		const parts = buildSystemPrompt(makeSettings()).split("\n\n");
 
-		expect(parts).toHaveLength(3);
+		// parts: personality, date, rules-1, rules-2 = 4 (без профиля)
+		expect(parts).toHaveLength(4);
 		expect(parts.some((p) => p.startsWith("Профиль владельца:"))).toBe(false);
 	});
 
 	it("пропускает пустую personality", () => {
 		const parts = buildSystemPrompt(makeSettings("")).split("\n\n");
 
-		expect(parts).toHaveLength(2);
+		// parts: date, rules-1, rules-2 = 3 (без personality)
+		expect(parts).toHaveLength(3);
 		expect(parts[0]).toMatch(DATE_LINE);
 		expect(parts[1]).toMatch(/^Как работать с записью/);
+		expect(parts[2]).toMatch(/^end_conversation/);
 	});
 });
