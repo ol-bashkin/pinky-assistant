@@ -11,6 +11,7 @@ import { makeCommands } from "../../src/handlers/commands.js";
 import type { ChatMessage, LLMProvider } from "../../src/llm/types.js";
 import { openDb, runMigrations } from "../../src/memory/db.js";
 import { MemoryStore } from "../../src/memory/store.js";
+import type { SettingsMutator } from "../../src/settings-store.js";
 import { initVault } from "../../src/vault/init.js";
 
 const MIGRATIONS_DIR = fileURLToPath(new URL("../../migrations", import.meta.url));
@@ -98,8 +99,18 @@ function textUpdate(text: string): Update {
 		from: { id: 777, is_bot: false, first_name: "Owner" },
 		text,
 		// bot_command-энтити — то, по чему grammY матчит команды
+		// Энтити указывает только на саму команду (от / до первого пробела),
+		// а не на весь текст с параметрами
 		...(text.startsWith("/")
-			? { entities: [{ type: "bot_command" as const, offset: 0, length: text.length }] }
+			? {
+					entities: [
+						{
+							type: "bot_command" as const,
+							offset: 0,
+							length: text.indexOf(" ") > 0 ? text.indexOf(" ") : text.length,
+						},
+					],
+				}
 			: {}),
 	};
 	return { update_id: 1, message };
@@ -139,8 +150,43 @@ function wrappedAt(conversationId: number): string | null {
 	return row.wrapped_at;
 }
 
-function commands(chat: LLMProvider["chat"]): Composer<Context> {
-	return makeCommands(makeSettings(), memory, { chat }, vaultGit);
+function createMockSettingsStore(): SettingsMutator {
+	return {
+		apply: vi.fn((alias: string, raw: string) => {
+			if (alias === "context") {
+				if (raw === "25") {
+					return "Готово: сколько последних сообщений помнить — теперь 25 сообщений.";
+				}
+			}
+			if (alias === "idle") {
+				if (raw === "6h") {
+					return "Готово: через сколько тишины сворачивать беседу — теперь 6 ч.";
+				}
+				if (raw === "5m") {
+					throw new Error("«idle» должно быть в диапазоне 10м–24ч");
+				}
+			}
+			throw new Error(`не знаю настройку «${alias}». Доступны: context, idle`);
+		}),
+		describe: vi.fn(
+			() =>
+				"Текущие настройки:\n" +
+				"• context — 15 сообщений (сколько последних сообщений помнить)\n" +
+				"• idle — 4 ч (через сколько тишины сворачивать беседу)\n" +
+				"\n" +
+				"Изменить: /set context 25 · /set idle 6h",
+		),
+	};
+}
+
+function commands(chat: LLMProvider["chat"], settingsStore?: SettingsMutator): Composer<Context> {
+	return makeCommands(
+		makeSettings(),
+		memory,
+		{ chat },
+		vaultGit,
+		settingsStore || createMockSettingsStore(),
+	);
 }
 
 describe("/start", () => {
@@ -239,13 +285,154 @@ describe("/end", () => {
 	});
 });
 
+describe("/set", () => {
+	it("без аргументов даёт сводку текущих значений", async () => {
+		const chat = vi.fn<LLMProvider["chat"]>().mockResolvedValue("не должно случиться");
+		const settingsStore = createMockSettingsStore();
+
+		const calls = await dispatch(commands(chat, settingsStore), "/set");
+
+		expect(replies(calls)).toEqual([
+			"Текущие настройки:\n" +
+				"• context — 15 сообщений (сколько последних сообщений помнить)\n" +
+				"• idle — 4 ч (через сколько тишины сворачивать беседу)\n" +
+				"\n" +
+				"Изменить: /set context 25 · /set idle 6h",
+		]);
+		expect(chat).not.toHaveBeenCalled();
+	});
+
+	it("с одним аргументом даёт сводку", async () => {
+		const chat = vi.fn<LLMProvider["chat"]>().mockResolvedValue("не должно случиться");
+		const settingsStore = createMockSettingsStore();
+
+		const calls = await dispatch(commands(chat, settingsStore), "/set context");
+
+		expect(replies(calls)).toEqual([
+			"Текущие настройки:\n" +
+				"• context — 15 сообщений (сколько последних сообщений помнить)\n" +
+				"• idle — 4 ч (через сколько тишины сворачивать беседу)\n" +
+				"\n" +
+				"Изменить: /set context 25 · /set idle 6h",
+		]);
+		expect(chat).not.toHaveBeenCalled();
+	});
+
+	it("context 25 даёт подтверждение и вызывает apply", async () => {
+		const chat = vi.fn<LLMProvider["chat"]>().mockResolvedValue("не должно случиться");
+		const settingsStore = createMockSettingsStore();
+
+		const calls = await dispatch(commands(chat, settingsStore), "/set context 25");
+
+		expect(replies(calls)).toEqual([
+			"Готово: сколько последних сообщений помнить — теперь 25 сообщений.",
+		]);
+		expect(settingsStore.apply).toHaveBeenCalledWith("context", "25");
+		expect(chat).not.toHaveBeenCalled();
+	});
+
+	it("idle 5m даёт ошибку диапазона", async () => {
+		const chat = vi.fn<LLMProvider["chat"]>().mockResolvedValue("не должно случиться");
+		const settingsStore = createMockSettingsStore();
+
+		const calls = await dispatch(commands(chat, settingsStore), "/set idle 5m");
+
+		expect(replies(calls)).toEqual(["Не вышло: «idle» должно быть в диапазоне 10м–24ч"]);
+		expect(chat).not.toHaveBeenCalled();
+	});
+
+	it("неизвестная настройка даёт ошибку", async () => {
+		const chat = vi.fn<LLMProvider["chat"]>().mockResolvedValue("не должно случиться");
+		const settingsStore = createMockSettingsStore();
+
+		const calls = await dispatch(commands(chat, settingsStore), "/set verbosity 3");
+
+		expect(replies(calls)).toEqual([
+			"Не вышло: не знаю настройку «verbosity». Доступны: context, idle",
+		]);
+		expect(chat).not.toHaveBeenCalled();
+	});
+
+	it("лишние части игнорируются", async () => {
+		const chat = vi.fn<LLMProvider["chat"]>().mockResolvedValue("не должно случиться");
+		const settingsStore = createMockSettingsStore();
+
+		const calls = await dispatch(commands(chat, settingsStore), "/set context 25 extra stuff");
+
+		expect(replies(calls)).toEqual([
+			"Готово: сколько последних сообщений помнить — теперь 25 сообщений.",
+		]);
+		expect(settingsStore.apply).toHaveBeenCalledWith("context", "25");
+		expect(chat).not.toHaveBeenCalled();
+	});
+
+	it("двойной пробел обработан как одиночный (паритет с питоном)", async () => {
+		const chat = vi.fn<LLMProvider["chat"]>().mockResolvedValue("не должно случиться");
+		const settingsStore = createMockSettingsStore();
+
+		const calls = await dispatch(commands(chat, settingsStore), "/set  idle 6h");
+
+		expect(replies(calls)).toEqual([
+			"Готово: через сколько тишины сворачивать беседу — теперь 6 ч.",
+		]);
+		expect(settingsStore.apply).toHaveBeenCalledWith("idle", "6h");
+		expect(chat).not.toHaveBeenCalled();
+	});
+
+	it("не перехватывается catch-all'ом", async () => {
+		const chat = vi.fn<LLMProvider["chat"]>().mockResolvedValue("не должно случиться");
+		const settingsStore = createMockSettingsStore();
+
+		const calls = await dispatch(commands(chat, settingsStore), "/set context 25");
+
+		// Проверяем, что ответ от /set, а не от catch-all
+		expect(replies(calls)).not.toEqual(["Не знаю такую команду. /help — список команд."]);
+		expect(replies(calls)).toEqual([
+			"Готово: сколько последних сообщений помнить — теперь 25 сообщений.",
+		]);
+	});
+});
+
+describe("/help", () => {
+	it("отвечает полным списком команд", async () => {
+		const chat = vi.fn<LLMProvider["chat"]>().mockResolvedValue("не должно случиться");
+
+		const calls = await dispatch(commands(chat), "/help");
+
+		const reply = replies(calls)[0] as string;
+		expect(reply).toContain("Что я умею:");
+		expect(reply).toContain("/start — поздороваться и начать беседу");
+		expect(reply).toContain("/end — свернуть беседу в выжимку");
+		expect(reply).toContain("/set — настройки на лету:");
+		expect(reply).toContain("/set context 25 — сколько последних сообщений помнить");
+		expect(reply).toContain("/set idle 6h — через сколько тишины сворачивать беседу");
+		expect(reply).toContain("/help — этот список");
+		expect(reply).toContain("Настройки можно менять и словами — просто попроси.");
+		expect(reply).toContain(
+			"Частоту проверки тишины менять только через config.yaml + перезапуск.",
+		);
+		expect(chat).not.toHaveBeenCalled();
+	});
+
+	it("не перехватывается catch-all'ом", async () => {
+		const chat = vi.fn<LLMProvider["chat"]>().mockResolvedValue("не должно случиться");
+
+		const calls = await dispatch(commands(chat), "/help");
+
+		// Проверяем, что ответ от /help, а не от catch-all
+		expect(replies(calls)).not.toEqual(["Не знаю такую команду. /help — список команд."]);
+		const reply = replies(calls)[0] as string;
+		expect(reply).toContain("Что я умею:");
+	});
+});
+
 describe("неизвестная команда", () => {
 	it("перехватывается подсказкой и не уходит в LLM", async () => {
 		const chat = vi.fn<LLMProvider["chat"]>().mockResolvedValue("не должно случиться");
 
 		const calls = await dispatch(commands(chat), "/foo");
 
-		expect(replies(calls)).toEqual(["Не знаю такую команду. Доступные: /start, /end"]);
+		expect(replies(calls)).toEqual(["Не знаю такую команду. /help — список команд."]);
 		expect(chat).not.toHaveBeenCalled();
 	});
 
@@ -254,7 +441,7 @@ describe("неизвестная команда", () => {
 
 		const calls = await dispatch(commands(chat), "/new");
 
-		expect(replies(calls)).toEqual(["Не знаю такую команду. Доступные: /start, /end"]);
+		expect(replies(calls)).toEqual(["Не знаю такую команду. /help — список команд."]);
 		expect(memory.getActiveConversationId()).toBeNull(); // беседу не открывает
 		expect(chat).not.toHaveBeenCalled();
 	});

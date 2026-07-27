@@ -9,6 +9,7 @@ import type { ChatMessage, LLMProvider, Tool } from "../../src/llm/types.js";
 import { openDb, runMigrations } from "../../src/memory/db.js";
 import { MemoryStore } from "../../src/memory/store.js";
 import { Orchestrator } from "../../src/orchestrator.js";
+import type { SettingsMutator, SettingsReader, TunableKey } from "../../src/settings-store.js";
 import { initVault } from "../../src/vault/init.js";
 
 const MIGRATIONS_DIR = fileURLToPath(new URL("../../migrations", import.meta.url));
@@ -56,8 +57,29 @@ function makeSettings(): Settings {
 	};
 }
 
+function makeFakeSettingsStore(
+	settings: Settings,
+	overrides: Partial<Record<TunableKey, number>> = {},
+): SettingsReader & SettingsMutator {
+	const defaults: Record<TunableKey, number> = {
+		max_context_messages: settings.llm.maxContextMessages,
+		session_idle_seconds: settings.session.idleSeconds,
+	};
+	return {
+		getEffective(key: TunableKey): number {
+			return overrides[key] ?? defaults[key];
+		},
+		apply(alias: string, raw: string): string {
+			return `mock apply: ${alias} = ${raw}`;
+		},
+		describe(): string {
+			return "mock describe";
+		},
+	};
+}
+
 function makeOrchestrator(chat: LLMProvider["chat"], settings = makeSettings()): Orchestrator {
-	return new Orchestrator(settings, memory, { chat }, vaultGit);
+	return new Orchestrator(settings, memory, { chat }, vaultGit, makeFakeSettingsStore(settings));
 }
 
 function lastStored(): string | undefined {
@@ -114,6 +136,7 @@ describe("Orchestrator.handleTurn", () => {
 			"create_note",
 			"daily_append",
 			"save_media",
+			"update_setting",
 			"end_conversation",
 		]);
 
@@ -152,6 +175,34 @@ describe("Orchestrator.handleTurn", () => {
 			await orchestrator.handleTurn(text);
 		}
 		expect(lastSeen.map((m) => m.content)).toEqual(["два", "ок", "три"]);
+	});
+
+	it("оверрайд лимита меняет число сообщений, запрошенных из памяти на turn'е", async () => {
+		const spy = vi.spyOn(memory, "getRecentMessages");
+		const chat = vi.fn<LLMProvider["chat"]>().mockResolvedValue("ок");
+
+		// дефолт: 15 сообщений
+		const settings = makeSettings();
+		const orchestrator1 = new Orchestrator(
+			settings,
+			memory,
+			{ chat },
+			vaultGit,
+			makeFakeSettingsStore(settings),
+		);
+		await orchestrator1.handleTurn("первое");
+		expect(spy).toHaveBeenLastCalledWith(15);
+
+		// оверрайд: 25 сообщений
+		const orchestrator2 = new Orchestrator(
+			settings,
+			memory,
+			{ chat },
+			vaultGit,
+			makeFakeSettingsStore(settings, { max_context_messages: 25 }),
+		);
+		await orchestrator2.handleTurn("второе");
+		expect(spy).toHaveBeenLastCalledWith(25);
 	});
 
 	it("пустой ответ LLM без записей не сохраняется и не отправляется", async () => {

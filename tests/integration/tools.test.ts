@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SessionConfig } from "../../src/config.js";
 import type { WrapGuardDeps } from "../../src/conversation/index.js";
+import type { SettingsMutator } from "../../src/settings-store.js";
 import { formatDate } from "../../src/time.js";
 import { buildTools } from "../../src/tools/definitions.js";
 import { NOTE_FOLDERS, VaultWriter } from "../../src/vault/writer.js";
@@ -75,9 +76,10 @@ const SESSION: SessionConfig = {
 
 let vault: string;
 let writer: VaultWriter;
+let settingsStore: SettingsMutator;
 
 function tool(name: string) {
-	const found = buildTools(writer).find((t) => t.name === name);
+	const found = buildTools(writer, settingsStore).find((t) => t.name === name);
 	if (!found) throw new Error(`нет инструмента ${name}`);
 	return found;
 }
@@ -101,6 +103,11 @@ beforeEach(() => {
 		mkdirSync(join(vault, name));
 	}
 	writer = new VaultWriter(vault, TZ);
+	// Mock SettingsMutator для тестов
+	settingsStore = {
+		apply: (alias: string, raw: string) => `Готово: ${alias} — теперь ${raw}.`,
+		describe: () => "Текущие настройки:\n• context — 15 сообщений\n• idle — 4 ч",
+	};
 });
 
 afterEach(() => {
@@ -108,12 +115,13 @@ afterEach(() => {
 });
 
 describe("buildTools", () => {
-	it("ровно четыре инструмента с русскими описаниями (end_conversation + три записи)", () => {
-		const tools = buildTools(writer);
+	it("ровно пять инструментов с русскими описаниями (три записи, update_setting, end_conversation)", () => {
+		const tools = buildTools(writer, settingsStore);
 		expect(tools.map((t) => t.name)).toEqual([
 			"create_note",
 			"daily_append",
 			"save_media",
+			"update_setting",
 			"end_conversation",
 		]);
 		for (const t of tools) {
@@ -191,8 +199,12 @@ describe("хендлеры", () => {
 	});
 
 	it("end_conversation без setup возвращает ошибку интеграции", async () => {
-		// buildTools(writer) вызывается без endConversationSetup
-		const result = await tool("end_conversation").handler({});
+		// buildTools(writer, settingsStore) вызывается без endConversationSetup
+		const tools = buildTools(writer, settingsStore);
+		const handler = tools.find((t) => t.name === "end_conversation")?.handler as (
+			input: unknown,
+		) => string | Promise<string>;
+		const result = await handler({});
 		expect(result).toContain("не интегрирована");
 	});
 
@@ -205,7 +217,7 @@ describe("хендлеры", () => {
 				flagRaisedCount += 1;
 			},
 		};
-		const tools = buildTools(writer, setup);
+		const tools = buildTools(writer, settingsStore, setup);
 		const handler = tools.find((t) => t.name === "end_conversation")?.handler as (
 			input: unknown,
 		) => string | Promise<string>;
@@ -231,7 +243,7 @@ describe("хендлеры", () => {
 				flagRaised = true;
 			},
 		};
-		const tools = buildTools(writer, setup);
+		const tools = buildTools(writer, settingsStore, setup);
 		const handler = tools.find((t) => t.name === "end_conversation")?.handler as (
 			input: unknown,
 		) => string | Promise<string>;
@@ -246,12 +258,102 @@ describe("хендлеры", () => {
 	it("end_conversation опциональный параметр reason парсится без ошибки", async () => {
 		const guard = makeGuardDeps();
 		const setup = { guard, setWrapFlag: () => {} };
-		const tools = buildTools(writer, setup);
+		const tools = buildTools(writer, settingsStore, setup);
 		const handler = tools.find((t) => t.name === "end_conversation")?.handler as (
 			input: unknown,
 		) => string | Promise<string>;
 
 		const result = await handler({ reason: "скучно" });
 		expect(result).toBe("Беседа будет свёрнута после моего ответа.");
+	});
+
+	it("update_setting с валидным алиасом и значением вызывает apply и возвращает подтверждение", async () => {
+		let applyCallCount = 0;
+		let appliedAlias = "";
+		let appliedValue = "";
+		const mockSettings: SettingsMutator = {
+			apply: (alias: string, value: string) => {
+				applyCallCount += 1;
+				appliedAlias = alias;
+				appliedValue = value;
+				return `Готово: context — теперь ${value} сообщений.`;
+			},
+			describe: () => "Текущие настройки",
+		};
+		// Заменяю settingsStore на mock и вызываю handler
+		const mockTools = buildTools(writer, mockSettings);
+		const handler = mockTools.find((t) => t.name === "update_setting")?.handler as (
+			input: unknown,
+		) => string | Promise<string>;
+		const mockResult = await handler({ setting: "context", value: 25 });
+		expect(mockResult).toBe("Готово: context — теперь 25 сообщений.");
+		expect(applyCallCount).toBe(1);
+		expect(appliedAlias).toBe("context");
+		expect(appliedValue).toBe("25");
+	});
+
+	it("update_setting числовой value приводится к строке", async () => {
+		let receivedValue = "";
+		const mockSettings: SettingsMutator = {
+			apply: (_alias: string, value: string) => {
+				receivedValue = value;
+				return "Готово";
+			},
+			describe: () => "Текущие настройки",
+		};
+		const mockTools = buildTools(writer, mockSettings);
+		const handler = mockTools.find((t) => t.name === "update_setting")?.handler as (
+			input: unknown,
+		) => string | Promise<string>;
+		await handler({ setting: "idle", value: 3600 });
+		expect(receivedValue).toBe("3600");
+		expect(typeof receivedValue).toBe("string");
+	});
+
+	it("update_setting невалидный алиас пробрасывает ошибку валидации zod", () => {
+		const mockSettings: SettingsMutator = {
+			apply: (alias: string, _value: string) => {
+				throw new Error(`не знаю настройку «${alias}». Доступны: context, idle`);
+			},
+			describe: () => "Текущие настройки",
+		};
+		const mockTools = buildTools(writer, mockSettings);
+		const handler = mockTools.find((t) => t.name === "update_setting")?.handler as (
+			input: unknown,
+		) => string | Promise<string>;
+		// Zod отвергает невалидный enum перед вызовом apply
+		expect(() => handler({ setting: "verbosity", value: "high" })).toThrow("Невалидный вход");
+	});
+
+	it("update_setting ошибка apply пробрасывается как исключение", () => {
+		const mockSettings: SettingsMutator = {
+			apply: () => {
+				throw new Error("«idle» должно быть в диапазоне 10 мин–24 ч");
+			},
+			describe: () => "Текущие настройки",
+		};
+		const mockTools = buildTools(writer, mockSettings);
+		const handler = mockTools.find((t) => t.name === "update_setting")?.handler as (
+			input: unknown,
+		) => string | Promise<string>;
+		expect(() => handler({ setting: "idle", value: "5m" })).toThrow(
+			"«idle» должно быть в диапазоне",
+		);
+	});
+
+	it('update_setting input_schema содержит enum ["context", "idle"] и required ["setting", "value"]', () => {
+		const schema = tool("update_setting").inputSchema as Record<string, unknown>;
+		const properties = schema.properties as Record<string, { enum?: string[] }>;
+		expect(properties.setting?.enum).toEqual(["context", "idle"]);
+		expect(schema.required).toEqual(["setting", "value"]);
+	});
+
+	it("update_setting поле value имеет type string и НЕ содержит anyOf", () => {
+		const schema = tool("update_setting").inputSchema as Record<string, unknown>;
+		const properties = schema.properties as Record<string, { type?: string; anyOf?: unknown }>;
+		const valueSchema = properties.value;
+		expect(valueSchema).toBeDefined();
+		expect(valueSchema?.type).toBe("string");
+		expect(valueSchema?.anyOf).toBeUndefined();
 	});
 });

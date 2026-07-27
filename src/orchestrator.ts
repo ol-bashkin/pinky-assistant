@@ -5,6 +5,7 @@ import { logger } from "./logger.js";
 import { reindex } from "./memory/index.js";
 import type { MemoryStore } from "./memory/store.js";
 import { buildSystemPrompt } from "./prompt.js";
+import type { SettingsMutator, SettingsReader } from "./settings-store.js";
 import { splitMessage } from "./split.js";
 import { buildTools } from "./tools/definitions.js";
 import { VaultWriter } from "./vault/writer.js";
@@ -48,6 +49,7 @@ export class Orchestrator {
 		private readonly memory: MemoryStore,
 		private readonly llm: LLMProvider,
 		private readonly vaultGit: VaultSync,
+		private readonly settingsStore: SettingsReader & SettingsMutator,
 	) {}
 
 	/**
@@ -63,14 +65,16 @@ export class Orchestrator {
 		const writer = new VaultWriter(this.settings.vaultPath, this.settings.timezone);
 		// слой 1 отвязан от беседы: последние N сообщений по времени, иначе сразу
 		// после сворачивания бот терял бы нить на полуслове (design stage-3, §4)
-		const context = this.memory.getRecentMessages(this.settings.llm.maxContextMessages);
+		const context = this.memory.getRecentMessages(
+			this.settingsStore.getEffective("max_context_messages"),
+		);
 		const system = buildSystemPrompt(this.settings);
 
 		// `end_conversation` только поднимает флаг (гард антидребезга проверяет сам
 		// хендлер инструмента); фактическое сворачивание — во flush, после доставки
 		// ответа владельцу (design stage-3, §3)
 		const endSignal: EndSignal = { raised: false };
-		const tools = buildTools(writer, {
+		const tools = buildTools(writer, this.settingsStore, {
 			guard: { settings: this.settings, memory: this.memory },
 			setWrapFlag: () => {
 				endSignal.raised = true;

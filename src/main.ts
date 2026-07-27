@@ -12,6 +12,7 @@ import { ownerOnly } from "./middlewares.js";
 import { Orchestrator } from "./orchestrator.js";
 import { initializeScheduler } from "./scheduler/index.js";
 import { createBotServer } from "./server.js";
+import { SettingsStore } from "./settings-store.js";
 import { periodicPull, VaultGit } from "./vault/git.js";
 import { initVault } from "./vault/init.js";
 import { resolveWebhookSecretAndPath } from "./webhook.js";
@@ -46,16 +47,36 @@ async function main(): Promise<void> {
 	log.info("Migrations applied");
 
 	const memory = new MemoryStore(db);
+	// рантайм-оверрайды настроек: строго после runMigrations (таблицу settings
+	// заводит миграция) и до сборки роутеров, оркестратора и планировщика —
+	// все трое получают один и тот же экземпляр (design §11)
+	const settingsStore = new SettingsStore(db, {
+		max_context_messages: settings.llm.maxContextMessages,
+		session_idle_seconds: settings.session.idleSeconds,
+	});
 	const llm = new ClaudeAdapter(
 		settings.anthropicApiKey,
 		settings.llm.model,
 		settings.llm.maxTokens,
 	);
-	const orchestrator = new Orchestrator(settings, memory, llm, vaultGit);
+	const orchestrator = new Orchestrator(settings, memory, llm, vaultGit, settingsStore);
 
 	const bot = new Bot(settings.telegramToken);
+	// подсказки команд необязательны для работы: сбой регистрации (блип сети,
+	// 5xx от Telegram) не должен ронять старт и зацикливать контейнер.
+	// bot.api.* не требует bot.init()
+	try {
+		await bot.api.setMyCommands([
+			{ command: "start", description: "Поздороваться и начать беседу" },
+			{ command: "end", description: "Свернуть беседу в выжимку" },
+			{ command: "set", description: "Настройки: память и тайм-аут сворачивания" },
+			{ command: "help", description: "Список команд" },
+		]);
+	} catch (err) {
+		log.warn({ err }, "setMyCommands failed; command hints unavailable");
+	}
 	bot.use(ownerOnly(settings.ownerId));
-	bot.use(makeCommands(settings, memory, llm, vaultGit));
+	bot.use(makeCommands(settings, memory, llm, vaultGit, settingsStore));
 	bot.use(makeMessages(orchestrator));
 
 	// фоновый pull правок из Obsidian; ошибки итерации в лог, цикл живёт
@@ -64,7 +85,13 @@ async function main(): Promise<void> {
 	// досворачивание хвоста и периодическая задача — строго до приёма апдейтов:
 	// стартовый проход initializeScheduler делает синхронно и сам ловит его ошибки
 	// (design stage-3, §8), второго вызова реапера здесь быть не должно
-	const stopScheduler = await initializeScheduler({ settings, memory, llm, vaultGit });
+	const stopScheduler = await initializeScheduler({
+		settings,
+		memory,
+		llm,
+		vaultGit,
+		settingsStore,
+	});
 
 	try {
 		if (settings.webhookHost) {

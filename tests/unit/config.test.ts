@@ -140,6 +140,21 @@ describe("loadSettings", () => {
 		expect(() => loadSettings(path, MISSING)).toThrow(path);
 	});
 
+	it("принимает session.check_interval_minutes равное 60 (максимальное значение)", () => {
+		const s = loadSettings(
+			writeConfig("owner_id: 1\nsession:\n  check_interval_minutes: 60"),
+			MISSING,
+		);
+		expect(s.session.checkIntervalMinutes).toBe(60);
+	});
+
+	it("падает на session.check_interval_minutes равном 61 (свыше максимума)", () => {
+		const path = writeConfig("owner_id: 1\nsession:\n  check_interval_minutes: 61");
+		expect(() => loadSettings(path, MISSING)).toThrow(/check_interval_minutes/);
+		expect(() => loadSettings(path, MISSING)).toThrow(path);
+		expect(() => loadSettings(path, MISSING)).toThrow(/60/);
+	});
+
 	it("падает на строке в session.min_messages_for_summary", () => {
 		const path = writeConfig('owner_id: 1\nsession:\n  min_messages_for_summary: "abc"');
 		expect(() => loadSettings(path, MISSING)).toThrow(/min_messages_for_summary/);

@@ -19,12 +19,21 @@
 `session.check_interval_minutes` = 15, `session.min_messages_for_summary` = 4,
 `session.min_wrap_interval_minutes` = 15, `session.summary_max_attempts` = 5)
 и `personality.md` (отсутствует → пустая личность). Числовые ключи секции
-`session` SHALL быть положительными целыми; пустой ключ секции
-(`session:` без содержимого) SHALL трактоваться как её отсутствие — так же,
-как у `llm` и `vault`. Валидация SHALL выполняться до подключения к Telegram,
-с внятной ошибкой, называющей поле и файл; невалидный IANA-идентификатор
-`timezone` SHALL приводить к ошибке на старте. Чтение YAML и personality
-SHALL терпеть BOM (файлы, отредактированные на Windows).
+`session` SHALL быть положительными целыми; `session.check_interval_minutes`
+дополнительно SHALL быть не больше 60 — период задаётся cron-паттерном
+`*/N * * * *`, который определён только для шага в пределах максимума части
+(см. scheduler: «Периодическая задача на croner»); ошибка SHALL называть
+поле, файл и границу. Пустой ключ секции (`session:` без содержимого) SHALL
+трактоваться как её отсутствие — так же, как у `llm` и `vault`. Валидация
+SHALL выполняться до подключения к Telegram, с внятной ошибкой, называющей
+поле и файл; невалидный IANA-идентификатор `timezone` SHALL приводить к
+ошибке на старте. Чтение YAML и personality SHALL терпеть BOM (файлы,
+отредактированные на Windows).
+
+Дефолты `llm.max_context_messages` и `session.idle_seconds` SHALL
+использоваться как основа для рантайм-оверрайдов (см. settings): значение из
+`config.yaml` действует, пока в БД нет оверрайда, и `config.yaml` SHALL NOT
+переписываться при изменении настройки на лету.
 
 #### Scenario: Нет owner_id
 - **WHEN** в `config.yaml` отсутствует `owner_id`
@@ -57,6 +66,16 @@ SHALL терпеть BOM (файлы, отредактированные на Wi
 #### Scenario: Невалидное значение session
 - **WHEN** `session.idle_seconds` — ноль, отрицательное или не число
 - **THEN** старт падает с ошибкой, называющей поле и файл
+
+#### Scenario: check_interval_minutes на верхней границе
+- **WHEN** `session.check_interval_minutes` = 60
+- **THEN** конфиг принят, старт продолжается
+
+#### Scenario: check_interval_minutes за верхней границей
+- **WHEN** `session.check_interval_minutes` = 61
+- **THEN** старт падает на загрузке конфига с ошибкой, называющей поле,
+  файл и границу 60; до создания cron-задачи процесс не доходит и
+  `TypeError` из croner владелец не видит
 
 ### Requirement: Контейнерные пути с PINKY_*-оверрайдами
 Пути SHALL иметь контейнерные дефолты — `/data/memory.db`,

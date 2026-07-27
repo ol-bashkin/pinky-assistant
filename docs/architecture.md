@@ -41,13 +41,13 @@ pinky/
 │       └── config.yaml.example
 ├── docker-compose.yml
 ├── Dockerfile
-├── package.json / tsconfig.json / biome.json
+├── package.json / tsconfig.json / tsconfig.typecheck.json / biome.json
 └── docs/
 ```
 
 **Коммитится в git:** `src/`, `migrations/`, `scripts/`, `instances/template/`,
 `Dockerfile`, `docker-compose.yml`, `docs/`, `package.json` + `package-lock.json`,
-`tsconfig.json`, `biome.json`.
+`tsconfig.json`, `tsconfig.typecheck.json`, `biome.json`.
 
 **Не коммитится:** `instances/oleg/`, `instances/lena/` и т.д. (токены и личные
 данные), `node_modules/`, `dist/`.

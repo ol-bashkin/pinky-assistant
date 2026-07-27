@@ -26,7 +26,7 @@ afterEach(() => {
 });
 
 describe("runMigrations", () => {
-	it("создаёт схему на пустой базе (версия 2)", () => {
+	it("создаёт схему на пустой базе (версия 3)", () => {
 		const tables = db
 			.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
 			.all() as { name: string }[];
@@ -34,16 +34,17 @@ describe("runMigrations", () => {
 		expect(names).toContain("schema_version");
 		expect(names).toContain("conversations");
 		expect(names).toContain("messages");
+		expect(names).toContain("settings");
 
-		// Обе миграции (001 и 002) должны быть применены
+		// Три миграции (001, 002 и 003) должны быть применены
 		const row = db.prepare("SELECT MAX(version) AS v FROM schema_version").get() as { v: number };
-		expect(row.v).toBe(2);
+		expect(row.v).toBe(3);
 	});
 
 	it("повторный запуск ничего не применяет", () => {
 		runMigrations(db, MIGRATIONS_DIR);
 		const rows = db.prepare("SELECT version FROM schema_version").all();
-		expect(rows).toHaveLength(2);
+		expect(rows).toHaveLength(3);
 	});
 
 	it("применяет 002 миграцию с правильными колонками", () => {

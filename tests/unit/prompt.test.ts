@@ -27,6 +27,13 @@ function makeSettings(personality = "Ты — Юкки."): Settings {
 		timezone: "UTC",
 		llm: { model: "m", maxContextMessages: 15, maxTokens: 4096 },
 		vault: { pullIntervalSeconds: 300 },
+		session: {
+			idleSeconds: 14400,
+			checkIntervalMinutes: 15,
+			minMessagesForSummary: 4,
+			minWrapIntervalMinutes: 15,
+			summaryMaxAttempts: 5,
+		},
 		personality,
 	};
 }

@@ -20,13 +20,13 @@ const log = logger.child({ module: "scheduler" });
  * @returns функция остановки для graceful shutdown
  */
 export async function initializeScheduler(deps: ReaperDeps): Promise<() => void> {
-	const { settings } = deps;
+	const { settings, settingsStore } = deps;
 	const intervalMinutes = settings.session.checkIntervalMinutes;
 	const timezone = settings.timezone;
 
 	// Досворачивание хвоста: одна синхронная итерация до приёма сообщений
 	log.info(
-		{ idleSeconds: settings.session.idleSeconds, intervalMinutes },
+		{ idleSeconds: settingsStore.getEffective("session_idle_seconds"), intervalMinutes },
 		"running initial reaper pass",
 	);
 	try {

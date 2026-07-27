@@ -16,6 +16,7 @@ import type { WrapMemory } from "../conversation/wrap.js";
 import type { LLMProvider } from "../llm/types.js";
 import { logger } from "../logger.js";
 import type { VaultSync } from "../orchestrator.js";
+import type { SettingsReader } from "../settings-store.js";
 
 const log = logger.child({ module: "scheduler/reaper" });
 
@@ -40,16 +41,20 @@ export interface ReaperDeps {
 	memory: ReaperMemory;
 	llm: LLMProvider;
 	vaultGit: VaultSync;
+	settingsStore: SettingsReader;
 }
 
 /**
  * Свернуть все затихшие/несвёрнутые беседы и переретраить pending выжимки.
  * Проход начинается с кандидатов на сворачивание, затем ретрай.
  * Падение одной беседы не прерывает остальных.
+ *
+ * Порог тишины читается из настроек на каждом проходе (эффективное значение),
+ * а не фиксируется при инициализации — изменение действует без рестарта.
  */
 export async function runIdleReaper(deps: ReaperDeps): Promise<void> {
-	const { settings, memory, llm, vaultGit } = deps;
-	const idleSeconds = settings.session.idleSeconds;
+	const { settings, memory, llm, vaultGit, settingsStore } = deps;
+	const idleSeconds = settingsStore.getEffective("session_idle_seconds");
 	const maxAttempts = settings.session.summaryMaxAttempts;
 
 	const wrapDeps = {

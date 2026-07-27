@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionConfig } from "../../src/config.js";
 import { initializeScheduler } from "../../src/scheduler/index.js";
 import type { ReaperDeps, ReaperMemory } from "../../src/scheduler/reaper.js";
+import type { SettingsReader, TunableKey } from "../../src/settings-store.js";
 
 // Реапер подменяется целиком: здесь проверяется не он (это tests/unit/reaper.test.ts),
 // а обвязка планировщика — расписание, защита от наложения, остановка.
@@ -33,12 +34,22 @@ const SESSION: SessionConfig = {
 const TICK_MS = 61_000;
 
 function makeDeps(): ReaperDeps {
+	const fakeSettingsStore: SettingsReader = {
+		getEffective: (key: TunableKey) => {
+			if (key === "session_idle_seconds") {
+				return SESSION.idleSeconds;
+			}
+			throw new Error(`неизвестный ключ: ${key}`);
+		},
+	};
+
 	return {
 		settings: { session: SESSION, vaultPath: "/vault", timezone: "UTC" },
 		// реапер замокан и до зависимостей не доходит — им достаточно быть формой
 		memory: {} as ReaperMemory,
 		llm: { chat: vi.fn() },
 		vaultGit: { commitTurn: vi.fn() },
+		settingsStore: fakeSettingsStore,
 	};
 }
 

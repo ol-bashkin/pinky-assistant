@@ -125,7 +125,7 @@ describe("ClaudeAdapter", () => {
 
 		await adapter.chat("s", [{ role: "user", content: "u" }]);
 
-		expect(create.mock.calls[0][0]).not.toHaveProperty("tools");
+		expect(create.mock.calls[0]?.[0]).not.toHaveProperty("tools");
 	});
 
 	it("выполняет tool_use и возвращает финальный текст", async () => {
@@ -148,11 +148,11 @@ describe("ClaudeAdapter", () => {
 		expect(result).toBe("готово");
 		expect(handler).toHaveBeenCalledWith({ title: "тест" });
 		expect(create).toHaveBeenCalledTimes(2);
-		expect(create.mock.calls[0][0].tools).toEqual([
+		expect(create.mock.calls[0]?.[0].tools).toEqual([
 			{ name: "create_note", description: "Создать заметку", input_schema: { type: "object" } },
 		]);
 
-		const second = create.mock.calls[1][0];
+		const second = create.mock.calls[1]?.[0];
 		expect(second.messages).toHaveLength(3);
 		expect(second.messages[1]).toEqual({
 			role: "assistant",
@@ -180,7 +180,7 @@ describe("ClaudeAdapter", () => {
 		const result = await adapter.chat("s", [{ role: "user", content: "u" }], [makeTool(handler)]);
 
 		expect(result).toBe("понял");
-		expect(create.mock.calls[1][0].messages[2]).toEqual({
+		expect(create.mock.calls[1]?.[0].messages[2]).toEqual({
 			role: "user",
 			content: [
 				{

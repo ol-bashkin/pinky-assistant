@@ -6,6 +6,7 @@ import type { SessionConfig } from "../../src/config.js";
 import type { LLMProvider } from "../../src/llm/types.js";
 import type { ConversationMessage } from "../../src/memory/store.js";
 import { type ReaperDeps, runIdleReaper } from "../../src/scheduler/reaper.js";
+import type { SettingsReader, TunableKey } from "../../src/settings-store.js";
 import { initVault } from "../../src/vault/init.js";
 
 /** Состояние беседы у фейка. */
@@ -38,7 +39,7 @@ class FakeReaperMemory {
 			summaryPath: null,
 			status: null,
 			attempts: 0,
-			lastMessageAt: messages.length > 0 ? messages[messages.length - 1].created_at : null,
+			lastMessageAt: messages.at(-1)?.created_at ?? null,
 			...patch,
 		});
 	}
@@ -181,7 +182,24 @@ afterEach(() => {
 	rmSync(vault, { recursive: true, force: true });
 });
 
-function makeDeps(overrides: Partial<SessionConfig> = {}): ReaperDeps {
+function makeDeps(
+	overrides: Partial<SessionConfig> = {},
+	tunableOverrides: Partial<Record<TunableKey, number>> = {},
+): ReaperDeps {
+	const fakeSettingsStore: SettingsReader = {
+		getEffective: (key: TunableKey) => {
+			const override = tunableOverrides[key];
+			if (override !== undefined) {
+				return override;
+			}
+			// Дефолты из config
+			if (key === "session_idle_seconds") {
+				return SESSION.idleSeconds;
+			}
+			throw new Error(`неизвестный ключ: ${key}`);
+		},
+	};
+
 	return {
 		settings: {
 			vaultPath: vault,
@@ -191,6 +209,7 @@ function makeDeps(overrides: Partial<SessionConfig> = {}): ReaperDeps {
 		memory,
 		llm: { chat },
 		vaultGit: { commitTurn },
+		settingsStore: fakeSettingsStore,
 	};
 }
 
@@ -356,5 +375,72 @@ describe("runIdleReaper", () => {
 		// Обе должны быть обработаны в одном проходе
 		expect(memory.wrapCalls.filter((c) => c.startsWith("claim"))).toContain("claim:1");
 		expect(memory.wrapCalls.length).toBeGreaterThan(0);
+	});
+
+	it("оверрайд порога меняет состав кандидатов", async () => {
+		// Беседа молчит 6 часов (21600 секунд)
+		// Без оверрайда (дефолт 4 часа = 14400 сек) — кандидат
+		// С оверрайдом 12 часов (43200 сек) — не кандидат
+		const sixHoursAgo = "2026-07-25 09:00:00"; // текущее время 15:00
+		memory.seed(1, messages(5, sixHoursAgo));
+		memory.testNow = new Date("2026-07-25T15:00:00Z");
+
+		// Первый проход: дефолт 14400 секунд (4 часа) — 6 часов > 4 часа → кандидат
+		const deps1 = makeDeps();
+		await runIdleReaper(deps1);
+		expect(memory.state(1).wrappedAt).not.toBeNull();
+
+		// Сбросим состояние беседы
+		memory.seed(2, messages(5, sixHoursAgo));
+		memory.testNow = new Date("2026-07-25T15:00:00Z");
+
+		// Второй проход: оверрайд 43200 секунд (12 часов) — 6 часов < 12 часов → не кандидат
+		const deps2 = makeDeps({}, { session_idle_seconds: 43200 });
+		await runIdleReaper(deps2);
+		expect(memory.state(2).wrappedAt).toBeNull();
+	});
+
+	it("порог перечитывается на каждом проходе", async () => {
+		// Беседа молчит 2 часа (7200 секунд)
+		// Первый проход: читаем 14400 (4 ч) → не кандидат
+		// Второй проход: читаем 3600 (1 ч) → кандидат
+		const twoHoursAgo = "2026-07-25 13:00:00"; // текущее время 15:00
+		memory.seed(1, messages(5, twoHoursAgo));
+		memory.testNow = new Date("2026-07-25T15:00:00Z");
+
+		// Первый проход с дефолтом 14400 (4 часа)
+		const deps1 = makeDeps();
+		await runIdleReaper(deps1);
+		expect(memory.state(1).wrappedAt).toBeNull();
+
+		// Второй проход с новым значением 3600 (1 час)
+		// Фейковый стор будет возвращать разное значение
+		let callCount = 0;
+		const fakeStore: SettingsReader = {
+			getEffective: (_key: TunableKey) => {
+				callCount += 1;
+				if (callCount === 1) {
+					return 3600; // 1 час
+				}
+				// если будет вызвано ещё раз — вернуть 86400 (не кандидат)
+				return 86400;
+			},
+		};
+
+		const deps2: ReaperDeps = {
+			settings: {
+				vaultPath: vault,
+				timezone: "UTC",
+				session: SESSION,
+			},
+			memory,
+			llm: { chat },
+			vaultGit: { commitTurn },
+			settingsStore: fakeStore,
+		};
+
+		await runIdleReaper(deps2);
+		// 2 часа > 1 часа → кандидат
+		expect(memory.state(1).wrappedAt).not.toBeNull();
 	});
 });

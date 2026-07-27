@@ -62,7 +62,12 @@ const vaultSchema = z.object({
 
 const sessionSchema = z.object({
 	idle_seconds: z.number().int().positive().default(14400),
-	check_interval_minutes: z.number().int().positive().default(15),
+	check_interval_minutes: z
+		.number()
+		.int()
+		.positive()
+		.max(60, { message: "должно быть не больше 60 (croner не поддерживает шаги > 60)" })
+		.default(15),
 	min_messages_for_summary: z.number().int().positive().default(4),
 	min_wrap_interval_minutes: z.number().int().positive().default(15),
 	summary_max_attempts: z.number().int().positive().default(5),

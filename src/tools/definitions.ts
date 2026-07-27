@@ -1,8 +1,8 @@
 /**
- * Схемы tools для Claude и привязка к VaultWriter — порт bot/tools/definitions.py
- * (update_setting — этап 3, не переносится). Zod-схемы строят и input_schema
- * для API (z.toJSONSchema), и типы входа хендлеров (design stage-2-vault, §7);
- * enum'ы — из констант writer'а, чтобы схема и валидация записи не расходились.
+ * Схемы tools для Claude и привязка к VaultWriter — порт bot/tools/definitions.py.
+ * Zod-схемы строят и input_schema для API (z.toJSONSchema), и типы входа
+ * хендлеров (design stage-2-vault, §7); enum'ы — из констант (writer'а для записи,
+ * TUNABLE_ALIASES для настроек), чтобы схема и валидация не расходились.
  * Описания — на русском: модель видит их в каждом запросе, язык совпадает
  * с языком диалога.
  */
@@ -10,6 +10,7 @@
 import { z } from "zod";
 import { checkWrapDebounce, type WrapGuardDeps } from "../conversation/index.js";
 import type { Tool } from "../llm/types.js";
+import { type SettingsMutator, TUNABLE_ALIASES } from "../settings-store.js";
 import { MEDIA_KINDS, MEDIA_STATUSES, NOTE_FOLDERS, type VaultWriter } from "../vault/writer.js";
 
 const createNoteInput = z.object({
@@ -38,6 +39,15 @@ const saveMediaInput = z.object({
 	notes: z.string().describe("Заметки: почему заинтересовало, кто посоветовал").optional(),
 });
 
+const updateSettingInput = z.object({
+	setting: z
+		.enum(TUNABLE_ALIASES)
+		.describe(
+			"context — сколько последних сообщений помнить (1–100); idle — через сколько тишины сворачивать беседу (например 6h, 90m)",
+		),
+	value: z.coerce.string().describe("Новое значение: число для context, длительность для idle"),
+});
+
 const endConversationInput = z.object({
 	reason: z.string().describe("Причина завершения (для лога)").optional(),
 });
@@ -59,7 +69,7 @@ function parseInput<Schema extends z.ZodType>(schema: Schema, input: unknown): z
 }
 
 /**
- * Инструменты записи, привязанные к VaultWriter текущего turn'а.
+ * Инструменты записи и изменения настроек, привязанные к текущему состоянию.
  * Хендлеры валидируют вход parse'ом схемы; ошибка валидации и ошибка writer'а
  * уходят наверх исключением — в is_error их превращает tool-цикл адаптера.
  * `end_conversation` — сигнал о смене темы (design stage-3 §3); не пишет в vault,
@@ -69,6 +79,7 @@ function parseInput<Schema extends z.ZodType>(schema: Schema, input: unknown): z
  */
 export function buildTools(
 	writer: VaultWriter,
+	settingsStore: SettingsMutator,
 	endConversationSetup?: { guard: WrapGuardDeps; setWrapFlag: () => void },
 ): Tool[] {
 	return [
@@ -111,6 +122,17 @@ export function buildTools(
 					args.notes,
 				);
 				return `Тайтл сохранён: ${path}`;
+			},
+		},
+		{
+			name: "update_setting",
+			description:
+				"Изменить настройку бота по явной просьбе владельца: context " +
+				"(объём рабочей памяти) или idle (через сколько тишины сворачивать беседу).",
+			inputSchema: z.toJSONSchema(updateSettingInput),
+			handler(input) {
+				const args = parseInput(updateSettingInput, input);
+				return settingsStore.apply(args.setting, String(args.value));
 			},
 		},
 		{
