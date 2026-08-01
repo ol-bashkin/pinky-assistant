@@ -14,4 +14,15 @@ services:
       - ./instances/${INSTANCE}/ssh:/ssh:ro
     ports:
       - "127.0.0.1:${WEBHOOK_PORT}:8080"
+    # одна сеть с Gitea (docker-compose.gitea.yml): бот пушит vault напрямую
+    # в контейнер gitea (ssh://git@gitea:22), минуя хост и его firewall —
+    # см. docs/deploy.md §12. default нужен для исходящих к Anthropic/Telegram.
+    networks:
+      - default
+      - gitea
     restart: unless-stopped
+
+networks:
+  gitea:
+    name: pinky-gitea
+    external: true

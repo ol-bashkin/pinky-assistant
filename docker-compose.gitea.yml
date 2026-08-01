@@ -1,0 +1,32 @@
+# Апгрейд живой Gitea: бэкап тома перед стартом —
+#   docker run --rm -v pinky_gitea-data:/data -v $(pwd)/backups:/backup alpine \
+#     tar czf /backup/gitea-data_$(date +%Y%m%d).tar.gz -C /data .
+# Минорные версии проходить по одной: 1.21 -> 1.22 -> 1.23 -> 1.24 -> 1.25 -> 1.26,
+# после каждой проверять, что веб-интерфейс и git pull/push живы.
+services:
+  gitea:
+    image: gitea/gitea:1.26.2
+    volumes:
+      - gitea-data:/data
+    ports:
+      # только loopback: наружу веб-интерфейс выходит через nginx или SSH-туннель
+      - "127.0.0.1:3000:3000"
+      # 2222 остаётся публичным — по нему obsidian-git тянет vault'ы
+      - "2222:22"
+    networks:
+      pinky-gitea:
+        aliases:
+          - gitea
+    restart: unless-stopped
+
+networks:
+  # общая сеть с контейнерами ботов: бот пушит vault в Gitea напрямую по
+  # ssh://git@gitea:22, минуя хост и его firewall (см. docs/deploy.md §12)
+  pinky-gitea:
+    name: pinky-gitea
+
+volumes:
+  gitea-data:
+    # имя прибито: живой том создан compose-проектом из /srv/pinky (префикс
+    # каталога). Без name: запуск из другого каталога завёл бы новый пустой том.
+    name: pinky_gitea-data
